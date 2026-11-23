@@ -186,10 +186,10 @@ def test_a_chrome_that_dies_with_vulkan_is_started_without(isolated, site, monke
     monkeypatch.setattr(gpu, "has_render_node", lambda: True)
     real = launcher._start_chrome
 
-    async def dies(args, env, port):
+    async def dies(args, env, port, *limit):
         if "--use-angle=vulkan" in args:
             raise RuntimeError("Chrome exited immediately")
-        return await real(args, env, port)
+        return await real(args, env, port, *limit)
 
     monkeypatch.setattr(launcher, "_start_chrome", dies)
     _page, _title, _info, cmdline = _visit(isolated, site)

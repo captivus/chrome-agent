@@ -11,10 +11,13 @@ lavapipe, SwiftShader, no WebGL): that browser is started again without the
 flag, exactly as before this module existed, and the answer is remembered.
 """
 
+import asyncio
 import json
 import os
 import platform
 import tempfile
+import threading
+import time
 
 from .cdp_client import CDPClient, get_ws_url
 
@@ -25,6 +28,9 @@ _RENDERER_FLAGS = (
     "--use-angle", "--use-gl", "--disable-gpu", "--use-vulkan",
     "--enable-unsafe-swiftshader",
 )
+# Seconds the browser has to say what it renders with.
+PROBE_LIMIT = 5.0
+
 _SOFTWARE = ("llvmpipe", "lavapipe", "softpipe", "swiftshader", "swrast", "software")
 
 
@@ -105,7 +111,23 @@ def wanted(binary: str, extra_args: list[str] | None) -> bool:
 
 
 async def renders_on_hardware(port: int) -> bool | None:
-    """What the running browser renders with; None if it would not say."""
+    """Does the running browser render on hardware? None if it would not say
+    within PROBE_LIMIT.
+
+    The question is asked on a thread of its own, which is simply left behind
+    at the limit: cancelling a CDP exchange waits for the other end to close,
+    and an end that has stopped answering does not. It ends with the browser.
+    """
+    answer: list[bool | None] = []
+    thread = threading.Thread(target=lambda: answer.append(asyncio.run(_ask(port))), daemon=True)
+    thread.start()
+    deadline = time.monotonic() + PROBE_LIMIT
+    while thread.is_alive() and time.monotonic() < deadline:
+        await asyncio.sleep(0.02)
+    return answer[0] if answer else None
+
+
+async def _ask(port: int) -> bool | None:
     try:
         async with CDPClient(ws_url=get_ws_url(port=port, target_type="browser")) as cdp:
             info = await cdp.send(method="SystemInfo.getInfo")

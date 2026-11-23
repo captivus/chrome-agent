@@ -494,6 +494,7 @@ def register(
     name_override: str | None = None,
     launch: dict | None = None,
     owner: dict | None = None,
+    replace: bool = True,
 ) -> InstanceInfo:
     """Register a new browser instance in the registry.
 
@@ -501,10 +502,13 @@ def register(
     ``name_override`` gives it (a restored session keeps its original name).
     Auto-allocates a port unless port_override is specified. ``launch``
     records how the browser was started, so a saved session can be relaunched
-    the same way. ``owner`` records the agent session it belongs to.
+    the same way. ``owner`` records the agent session it belongs to. With
+    ``replace`` false, a ``name_override`` already in use raises RuntimeError.
     """
     path = _resolve_path(registry_path)
     with _editing_registry(path) as registry:
+        if not replace and name_override in registry:
+            raise RuntimeError(f"Instance name '{name_override}' was taken during launch. Launch again.")
         return _register_into(
             registry, working_dir=working_dir, pid=pid, browser_version=browser_version,
             user_data_dir=user_data_dir, port_override=port_override, pid_start=pid_start,

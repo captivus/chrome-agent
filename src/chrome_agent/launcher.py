@@ -9,12 +9,12 @@ import asyncio
 import json
 import logging
 import os
+import secrets
 import shutil
 import subprocess
 import sys
-import tempfile
 
-from . import gpu
+from . import claims, gpu
 from .connection import check_cdp_port
 from .registry import REGISTRY_PATH, InstanceInfo, allocate_port, register, cleanup
 from .registry import _derive_base_name, _derive_unique_name, _load_registry, _resolve_path
@@ -24,9 +24,15 @@ logger = logging.getLogger(__name__)
 
 _SESSION_ROOT = "/tmp/chrome-agent"
 
-# Seconds a launch waits for another launch to get its browser up before going
-# ahead without the lock (a launch holds it for at most its 30 s start timeout).
-_LAUNCH_LOCK_WAIT = 45.0
+# Seconds a launch waits for the launch lock before going ahead without it. It
+# is held only to sweep and to choose a port and a name, never while a Chrome
+# starts; without it, claims still keep two launches from choosing the same.
+_LAUNCH_LOCK_WAIT = 5.0
+
+# Seconds Chrome has to open its port, and to do so with Vulkan before it is
+# started again without.
+_START_LIMIT = 30.0
+_VULKAN_START_LIMIT = 15.0
 
 
 async def _acquire_launch_lock() -> int | None:
@@ -115,7 +121,7 @@ _PLACEMENT_FLAGS = (
 )
 
 
-async def _start_chrome(args: list[str], env: dict, port: int):
+async def _start_chrome(args: list[str], env: dict, port: int, limit: float = _START_LIMIT):
     """Start Chrome and wait for its CDP port: (process, port status)."""
     process = subprocess.Popen(
         args,
@@ -124,7 +130,7 @@ async def _start_chrome(args: list[str], env: dict, port: int):
         env=env,
     )
     logger.info("Launched Chrome PID %d on port %d", process.pid, port)
-    deadline = asyncio.get_event_loop().time() + 30.0
+    deadline = asyncio.get_event_loop().time() + limit
     while asyncio.get_event_loop().time() < deadline:
         if process.poll() is not None:
             stderr_output = process.stderr.read().decode(errors="replace") if process.stderr else ""
@@ -138,7 +144,7 @@ async def _start_chrome(args: list[str], env: dict, port: int):
         await asyncio.sleep(0.2)
     process.kill()
     process.wait()
-    raise TimeoutError("Browser did not start within 30 seconds")
+    raise TimeoutError(f"Browser did not start within {limit:.0f} seconds")
 
 
 async def _end_chrome(process: subprocess.Popen, port: int) -> None:
@@ -223,12 +229,17 @@ async def launch_browser(
         virtual_display = acquire_display()
 
 
-    # Phases 2-5 hold the launch lock: from choosing a port until our Chrome
-    # serves it. Concurrent launches (parallel test workers, several agents)
+    # Choosing a port and a name is one step for all launches (the launch lock),
+    # and both stay claimed (claims.py) until the browser is registered, so a
+    # Chrome that is slow to start delays nobody. Concurrent launches (parallel test workers, several agents)
     # otherwise all chose the same free port; the losers' Chrome fell back to
     # [::1], out of reach, while their launch saw the winner's port answer,
     # registered it as theirs and started a second supervisor on the winner
     # -- two labellers on one tab, the runaway title loop of 2026-11-21.
+    if working_dir is None:
+        working_dir = os.getcwd()
+    reg_path = _resolve_path(registry_path)
+    port_claim = name_claim = None
     lock_fd = await _acquire_launch_lock()
     try:
         # Prune truly-dead instances first (fallback for browsers whose supervisor
@@ -239,30 +250,77 @@ async def launch_browser(
         # genuinely-gone browsers, and it frees their names/ports for reuse.
         # A restore's pre-extracted profile is not registered yet and carries no
         # SingletonLock, so the orphan sweep must be told to leave it alone.
-        # It runs under the launch lock: a concurrent launch's fresh profile has
-        # no SingletonLock until its Chrome starts, and the sweep deleted it.
+        # A concurrent launch's fresh profile has no SingletonLock either until
+        # its Chrome starts; its claim tells the sweep to leave it alone.
         cleanup_sessions(
             registry_path=registry_path,
             keep={profile_dir} if profile_dir is not None else None,
         )
 
-        # Phase 2: Allocate port
+        # Phase 2: Choose and claim a port, a name and a profile directory. The
+        # directory's name is in the claim before the directory exists, so no
+        # sweep can find it unclaimed.
+        os.makedirs(_SESSION_ROOT, exist_ok=True)
+        session_dir = profile_dir or os.path.join(_SESSION_ROOT, f"session-{secrets.token_hex(6)}")
         if port_override is not None:
             port = port_override
+            try:
+                port_claim = claims.take_port(port, session_dir)
+            except claims.Taken:
+                raise RuntimeError(
+                    f"Port {port} is being used by another launch in progress. "
+                    f"Launch again without --port, or pick a free port."
+                ) from None
         else:
-            reg_path = _resolve_path(registry_path)
-            registry_data = _load_registry(reg_path)
             # Keep clear of the ports the last `save --all` batch will be restored
             # onto, so a fresh launch after a reboot does not take one first.
             from .snapshot import reserved_ports
-            port = allocate_port(registry=registry_data, reserved=reserved_ports())
+            avoid = set(reserved_ports())
+            while True:
+                port = allocate_port(registry=_load_registry(reg_path), reserved=avoid)
+                try:
+                    port_claim = claims.take_port(port, session_dir)
+                except claims.Taken:
+                    avoid.add(port)
+                    continue
+                # A launch may have put its Chrome on it and let go of its
+                # claim between our choosing and our claiming.
+                if not check_cdp_port(port=port).listening:
+                    break
+                claims.release(port_claim)
+                port_claim = None
+                avoid.add(port)
+
+        # The name chosen here is the one the window shows and the one that is
+        # registered, whatever other browsers come or go meanwhile.
+        if instance_name is not None:
+            name = instance_name
+            try:
+                name_claim = claims.take_name(reg_path, name)
+            except claims.Taken:
+                raise RuntimeError(f"Another launch of '{name}' is in progress.") from None
+        else:
+            base_name = _derive_base_name(working_dir)
+            avoid_names: set[str] = set()
+            while True:
+                taken = {**dict.fromkeys(avoid_names), **_load_registry(reg_path)}
+                name = _derive_unique_name(base_name, taken)
+                try:
+                    name_claim = claims.take_name(reg_path, name)
+                except claims.Taken:
+                    avoid_names.add(name)
+                    continue
+                if name not in _load_registry(reg_path):
+                    break
+                claims.release(name_claim)
+                name_claim = None
+                avoid_names.add(name)
+        _release_launch_lock(lock_fd)
+        lock_fd = None
 
         # Phase 3: Prepare launch arguments
-        os.makedirs(_SESSION_ROOT, exist_ok=True)
-        if profile_dir is not None:
-            session_dir = profile_dir
-        else:
-            session_dir = tempfile.mkdtemp(prefix="session-", dir=_SESSION_ROOT)
+        if profile_dir is None:
+            os.mkdir(session_dir, 0o700)
 
             # Write Chrome preferences to disable password save prompts
             default_dir = os.path.join(session_dir, "Default")
@@ -331,15 +389,10 @@ async def launch_browser(
             ):
                 args += [f"--window-size={width},{height}", "--window-position=0,0"]
 
-        if working_dir is None:
-            working_dir = os.getcwd()
         if window_label and not headless and not any(
             a.startswith("--window-name") for a in extra_args or []
         ):
-            label = instance_name or _derive_unique_name(
-                _derive_base_name(working_dir), _load_registry(_resolve_path(registry_path)),
-            )
-            args.append(f"--window-name=\U0001F916 {label}")
+            args.append(f"--window-name=\U0001F916 {name}")
 
         # Phases 4-5: start Chrome and wait for its port. On a virtual display,
         # with Vulkan where that reaches the GPU; otherwise as it always was.
@@ -349,7 +402,9 @@ async def launch_browser(
             process = None
             works: bool | None = False
             try:
-                process, status = await _start_chrome([*args, *gpu.VULKAN_FLAGS], env, port)
+                process, status = await _start_chrome(
+                    [*args, *gpu.VULKAN_FLAGS], env, port, _VULKAN_START_LIMIT,
+                )
                 known = gpu.recall(binary)
                 works = known if known is not None else await gpu.renders_on_hardware(port)
                 if known is None and works is not None:
@@ -357,6 +412,11 @@ async def launch_browser(
             except (RuntimeError, TimeoutError) as exc:
                 # Could be anything (not only Vulkan): not remembered.
                 logger.warning("Chrome did not start with Vulkan (%s); starting without", exc)
+            except BaseException:
+                # Interrupted while asking: this Chrome is in no registry yet.
+                if process is not None:
+                    process.kill()
+                raise
             if not works:
                 if process is not None:
                     await _end_chrome(process, port)
@@ -380,23 +440,29 @@ async def launch_browser(
                 f"this launch's Chrome could not take it. Launch again without --port, or pick a free port."
             )
 
-        # Phase 6: Register, still under the lock so that the name the window
-        # was labelled with is the name it gets.
-        instance_info = register(
-            working_dir=working_dir,
-            pid=process.pid,
-            browser_version=status.browser_version or "unknown",
-            user_data_dir=session_dir,
-            port_override=port,
-            registry_path=registry_path,
-            pid_start=pid_start,
-            name_override=instance_name,
-            launch=launch_record,
-            owner=owner,
-        )
+        # Phase 6: Register under the name that was claimed.
+        try:
+            instance_info = register(
+                working_dir=working_dir,
+                pid=process.pid,
+                browser_version=status.browser_version or "unknown",
+                user_data_dir=session_dir,
+                port_override=port,
+                registry_path=registry_path,
+                pid_start=pid_start,
+                name_override=name,
+                replace=instance_name is not None,
+                launch=launch_record,
+                owner=owner,
+            )
+        except BaseException:
+            process.kill()  # in no registry: nothing else would stop it
+            raise
         instance_info.display = env.get("DISPLAY") if not headless else None
     finally:
         _release_launch_lock(lock_fd)
+        claims.release(port_claim)
+        claims.release(name_claim)
 
     # Phase 7: Pin to desktop (Linux/X11, best-effort)
     # (Not for a browser sent to another display -- a restored one on a
@@ -441,6 +507,10 @@ def cleanup_sessions(
 
     Returns the list of removed instance names from the registry.
     """
+    # Profiles of launches in progress. Read before the registry: a launch lets
+    # go of its claim only once it is registered.
+    launching = claims.claimed_profiles()
+
     # Registry cleanup (iteration 2)
     removed = cleanup(registry_path=registry_path)
 
@@ -451,7 +521,7 @@ def cleanup_sessions(
     # alias to a dead or foreign process -- and the sweep would delete the
     # profile out from under a running browser.
     registry_data = _load_registry(_resolve_path(registry_path))
-    tracked_dirs = {e.get("user_data_dir") for e in registry_data.values()} | (keep or set())
+    tracked_dirs = {e.get("user_data_dir") for e in registry_data.values()} | (keep or set()) | launching
     # The session root is shared by ALL registries: callers (tests, tools) can
     # pass an isolated registry path, but their sweep still walks the global
     # _SESSION_ROOT. Honor the default registry's instances too -- otherwise an
