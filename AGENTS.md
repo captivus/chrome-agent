@@ -183,7 +183,7 @@ Full technique, pitfalls, and the reproducible proof: **[docs/event-driven-witho
 Output is JSON on stdout. A one-shot prints the CDP method's **raw result object**, pretty-printed (shapes differ by method — check, don't assume). `launch`/`status` print structured JSON when stdout isn't a TTY. Errors go to **stderr** and exit non-zero, and are self-describing (an unknown instance lists the available ones; a CDP protocol error prints `CDP error <code>: <message>`).
 
 ```bash
-chrome-agent launch [--display virtual|desktop] [--keep] [--port PORT] [--headless] [--fingerprint profile.json] [--no-window-border]
+chrome-agent launch [--display virtual|desktop] [--keep] [--port PORT] [--headless] [--fingerprint profile.json] [--no-window-label] [--page-marker]
 chrome-agent status [<instance|glob>]
 chrome-agent attach <instance|glob> [+Event ...] [--target SPEC | --target-id ID | --target-index N | --url SUBSTRING]
 chrome-agent stop <instance|glob> [--target SPEC | --target-id ID | --target-index N | --url SUBSTRING]
@@ -245,7 +245,7 @@ Two more edges: a **literal** name is never globbed, so `stop mysite-01` cannot 
 chrome-agent launch                       # auto port + name (from cwd); isolated profile under /tmp/chrome-agent; from an agent: on a virtual display, owned by your session
 chrome-agent launch --display desktop     # on the user's screen -- only when they need to see it (e.g. to sign in themselves)
 chrome-agent launch --keep                # not tied to your session: runs until stopped
-chrome-agent launch --headless            # no window (no border, no desktop pinning); UA says "HeadlessChrome" -- see Gotchas
+chrome-agent launch --headless            # no window (no label, no desktop pinning); UA says "HeadlessChrome" -- see Gotchas
 chrome-agent launch --fingerprint p.json  # spoof UA/viewport/lang/TZ via launch flags (also suppresses the marker)
 chrome-agent launch -- --some-chrome-flag # everything after -- passes through to Chrome
 chrome-agent status                       # all instances: display ([desktop :1] / [Xvfb :100] / [headless]), owner, tabs
@@ -278,7 +278,7 @@ chrome-agent move mysite-01 --to virtual          # ... and off it again when th
 
 **Still stop what you launched when you are done — the session can last days.** `chrome-agent stop <instance>` (or `chrome-agent stop '<glob>'` to take a whole related set down at once), then **verify with `chrome-agent status`** that the instances you started are gone — the stop's return is not the verification; the status read is. If dead instances or stale session dirs linger, `chrome-agent cleanup`. Keep an instance alive past your session only deliberately — e.g. a login the user wants for later work, or a session the user asked you to bring back for them — with `launch --keep`, `restore --keep` or `chrome-agent keep <instance>`, and say so; never by omission. A restored browser that is stopped with your session loses only what changed since the snapshot (the snapshot itself is untouched); `save` it first if that matters and the user wants it saved. Never stop, keep or move an instance you did not launch or restore unless asked. `cleanup --unregistered` stops browsers that are not yours (every chrome-agent browser missing from the registry, whoever launched it, including a test run's that keeps its own registry file): run it only when the user asks; `status` notes when there are any.
 
-Headed launches are marked (colored border + `🤖 <instance>` title prefix) so a human can tell an agent-driven window from their own; `--no-window-border` disables it. Closing a headed window **auto-retires** its instance from the registry in real time (a transient CDP drop does not); `status` is real-time truth (port-based liveness). On Linux/X11 a window on the user's screen is pinned to the launching terminal's desktop (needs `xdotool`).
+A headed window is named `🤖 <instance>` at the window-manager level, so a human can tell it from their own; pages cannot read that, and **nothing is added to pages** (titles read from CDP are the page's own). `--page-marker` adds the old in-page border, badge and title prefix, which pages can read; `--no-window-label` drops the name. Closing a headed window **auto-retires** its instance from the registry in real time (a transient CDP drop does not); `status` is real-time truth (port-based liveness). On Linux/X11 a window on the user's screen is pinned to the launching terminal's desktop (needs `xdotool`).
 
 **Saving and restoring sessions.** An instance's profile is deleted when its browser closes, and `/tmp` is usually emptied at boot. `chrome-agent save <instance>` snapshots it -- profile (logins, cookies, storage), every in-memory cookie, windows and tabs, name, port, launch flags, desktop and `attach` observers -- encrypted under a key in the OS keyring; `--stop` closes the browser cleanly first (the consistent choice before a reboot); `save --all [--stop]` does every running instance. `chrome-agent restore <name>` (or `restore --all`, or bare `restore` for everything launched from the current directory) brings it back under the **same name and port**, so commands addressed to it keep working. `restore <snapshot> --as NEW-NAME` brings one back under a new instance name instead (`save --as` only names the snapshot; the session name inside it is unchanged). `chrome-agent snapshots` lists them; `snapshots show <name>` lists the saved tabs and the attach commands to resume; `snapshots rm` deletes. **A snapshot is a bundle of the user's live credentials: save one only when asked to**, not as routine cleanup. `restore` refuses when the instance is already running, its port is taken by something else (`--any-port`), or it ran on a virtual X display (Xvfb) that is not up (`--start-display` starts it from the recorded command -- it is restored onto that display, never the user's screen; a session saved from a display chrome-agent managed just comes back on a managed one) -- all of which applies when the user restores; restored by you, a session goes on the managed virtual display and is owned by your session, as above (`--display desktop`, `--keep` to differ); a restored `attach` observer that was piped (e.g. into your Monitor) is not restarted -- re-run the printed command.
 
@@ -313,7 +313,7 @@ Headed launches are marked (colored border + `🤖 <instance>` title prefix) so 
 
 These paths are relative to the repository root. When this file is read through a symlink from another project, resolve them against the chrome-agent checkout, not against the symlink's directory.
 
-- `README.md` — fingerprint schema, window-border internals, full feature set
+- `README.md` — fingerprint schema, window label and page marker, full feature set
 - `docs/collaboration-guide.md` — multi-agent + human-agent workflows, the binding bridge
 - `docs/monitor-integration.md` — Claude Code Monitor integration in depth: dual-channel architecture, usage patterns, troubleshooting
 - `docs/event-driven-without-monitor.md` — event-driven observation for harnesses with no Monitor tool; `scripts/cdp-wait.py` + `scripts/cdp-wait-prove.sh`

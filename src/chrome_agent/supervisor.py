@@ -16,16 +16,16 @@ connection open for the browser's lifetime. It does two jobs:
    takes effect at once) and, once two checks in a row find the owner gone,
    stops the browser. A browser without an owner is never stopped here.
 
-3. **Window border** (optional) -- while the browser is alive, mark every tab
-   (current and future) with a colored border + corner badge and a title prefix
-   so an agent-driven window is easy to tell apart from the user's own Chrome.
+3. **Page marker** (only with ``launch --page-marker``) -- while the browser is
+   alive, mark every tab (current and future) with a colored border + corner
+   badge and a title prefix.
    ``Page.addScriptToEvaluateOnNewDocument`` re-runs the overlay on every new
    document, but only while the registering connection is alive -- hence the
    same long-lived process.
 
 The border is page-observable (a host element in the DOM + a modified
-``document.title``), so it is suppressed under a fingerprint profile; the
-lifecycle job still runs. To minimize the footprint when drawn, the border
+``document.title``), so it is off by default and never drawn under a
+fingerprint profile; the lifecycle job runs regardless. To minimize the footprint when drawn, the border
 renders in a *closed* shadow DOM under a *randomized* host id, and the injected
 code is a side-effect-free IIFE that leaks no globals.
 See ``planning/03-specs/BRW-03-learnings/01-detection-audit.md``.

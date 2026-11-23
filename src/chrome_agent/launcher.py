@@ -14,9 +14,10 @@ import subprocess
 import sys
 import tempfile
 
+from . import gpu
 from .connection import check_cdp_port
 from .registry import REGISTRY_PATH, InstanceInfo, allocate_port, register, cleanup
-from .registry import _load_registry, _resolve_path
+from .registry import _derive_base_name, _derive_unique_name, _load_registry, _resolve_path
 from .utils import process_is_ours, process_is_running, process_start_time
 
 logger = logging.getLogger(__name__)
@@ -107,6 +108,55 @@ def _platform_candidates() -> list[str]:
     return []
 
 
+# Chrome flags by which a caller places or sizes the window itself.
+_PLACEMENT_FLAGS = (
+    "--window-size", "--window-position", "--start-maximized", "--start-fullscreen",
+    "--kiosk", "--app=",
+)
+
+
+async def _start_chrome(args: list[str], env: dict, port: int):
+    """Start Chrome and wait for its CDP port: (process, port status)."""
+    process = subprocess.Popen(
+        args,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        env=env,
+    )
+    logger.info("Launched Chrome PID %d on port %d", process.pid, port)
+    deadline = asyncio.get_event_loop().time() + 30.0
+    while asyncio.get_event_loop().time() < deadline:
+        if process.poll() is not None:
+            stderr_output = process.stderr.read().decode(errors="replace") if process.stderr else ""
+            raise RuntimeError(
+                f"Chrome exited immediately with code {process.returncode}. "
+                f"stderr: {stderr_output[:500]}"
+            )
+        status = check_cdp_port(port=port)
+        if status.listening:
+            return process, status
+        await asyncio.sleep(0.2)
+    process.kill()
+    process.wait()
+    raise TimeoutError("Browser did not start within 30 seconds")
+
+
+async def _end_chrome(process: subprocess.Popen, port: int) -> None:
+    """Stop a Chrome just started, so another can use its profile and port."""
+    process.terminate()
+    for _ in range(50):
+        if process.poll() is not None:
+            break
+        await asyncio.sleep(0.1)
+    else:
+        process.kill()
+        process.wait()
+    for _ in range(50):
+        if not check_cdp_port(port=port).listening:
+            return
+        await asyncio.sleep(0.1)
+
+
 async def launch_browser(
     port_override: int | None = None,
     fingerprint: str | None = None,
@@ -115,7 +165,8 @@ async def launch_browser(
     working_dir: str | None = None,
     registry_path: str | None = None,
     extra_args: list[str] | None = None,
-    window_border: bool = True,
+    window_label: bool = True,
+    page_marker: bool = False,
     profile_dir: str | None = None,
     instance_name: str | None = None,
     desktop: int | None = None,
@@ -146,6 +197,11 @@ async def launch_browser(
     for an agent, desktop for the user's terminal -- is the CLI's job.)
     ``owner`` is the record of the agent session the browser belongs to (see
     owner.py); the supervisor stops the browser once that session has ended.
+
+    ``window_label`` names the window "🤖 <instance>" for the window manager
+    (Chrome's --window-name), which pages cannot read. ``page_marker`` draws the
+    border, badge and title prefix inside every page, which pages CAN read; off
+    unless asked for, and never with a fingerprint.
 
     Returns InstanceInfo with name, port, pid, browser_version, user_data_dir.
 
@@ -248,13 +304,15 @@ async def launch_browser(
         # What a saved session needs to relaunch this browser the same way: the
         # Chrome flags beyond the fixed base (fingerprint flags resolved, so a
         # moved or edited fingerprint file cannot change a restore), the env it
-        # set, and whether the border was drawn.
-        draw_border = window_border and fp_profile is None
+        # set, and how it was marked. (Renderer, label and window-size flags
+        # added below are chosen afresh on every launch, so are not recorded.)
+        draw_border = page_marker and fp_profile is None and not headless
         launch_record = {
             "headless": headless,
             "chrome_args": [a for a in args[6:] if a != "--headless=new"],
             "env": {"TZ": env["TZ"]} if fp_profile is not None else dict(env_overrides or {}),
-            "window_border": draw_border,
+            "window_label": window_label,
+            "page_marker": draw_border,
         }
 
         if virtual_display is not None:
@@ -264,39 +322,49 @@ async def launch_browser(
             # launch record: a move back to the desktop must not inherit it.
             env.pop("WAYLAND_DISPLAY", None)
             args.append("--ozone-platform=x11")
+            from .virtual_display import SCREEN
+            width, height = SCREEN.split("x")[:2]
+            # Without a window manager Chrome opens at about half the screen.
+            # (A restored profile brings its own window placement.)
+            if fp_profile is None and profile_dir is None and not any(
+                a.startswith(_PLACEMENT_FLAGS) for a in extra_args or []
+            ):
+                args += [f"--window-size={width},{height}", "--window-position=0,0"]
 
-        # Phase 4: Launch subprocess
-        process = subprocess.Popen(
-            args,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            env=env,
-        )
-        # Capture the process's start-time identity token immediately, while the
-        # PID is guaranteed to still be this process (wrapper installs can exit
-        # fast). (pid, pid_start) lets liveness checks detect PID recycling.
-        pid_start = process_start_time(pid=process.pid)
-        logger.info("Launched Chrome PID %d on port %d", process.pid, port)
+        if working_dir is None:
+            working_dir = os.getcwd()
+        if window_label and not headless and not any(
+            a.startswith("--window-name") for a in extra_args or []
+        ):
+            label = instance_name or _derive_unique_name(
+                _derive_base_name(working_dir), _load_registry(_resolve_path(registry_path)),
+            )
+            args.append(f"--window-name=\U0001F916 {label}")
 
-        # Phase 5: Wait for CDP port to be ready
-        deadline = asyncio.get_event_loop().time() + 30.0
+        # Phases 4-5: start Chrome and wait for its port. On a virtual display,
+        # with Vulkan where that reaches the GPU; otherwise as it always was.
+        vulkan = virtual_display is not None and gpu.wanted(binary, extra_args)
         status = None
-        while asyncio.get_event_loop().time() < deadline:
-            # Check if process died
-            if process.poll() is not None:
-                stderr_output = process.stderr.read().decode(errors="replace") if process.stderr else ""
-                raise RuntimeError(
-                    f"Chrome exited immediately with code {process.returncode}. "
-                    f"stderr: {stderr_output[:500]}"
-                )
-            status = check_cdp_port(port=port)
-            if status.listening:
-                break
-            await asyncio.sleep(0.2)
-        else:
-            # Timeout -- kill the process and fail
-            process.kill()
-            raise TimeoutError("Browser did not start within 30 seconds")
+        if vulkan:
+            process = None
+            works: bool | None = False
+            try:
+                process, status = await _start_chrome([*args, *gpu.VULKAN_FLAGS], env, port)
+                known = gpu.recall(binary)
+                works = known if known is not None else await gpu.renders_on_hardware(port)
+                if known is None and works is not None:
+                    gpu.remember(binary, works)
+            except (RuntimeError, TimeoutError) as exc:
+                # Could be anything (not only Vulkan): not remembered.
+                logger.warning("Chrome did not start with Vulkan (%s); starting without", exc)
+            if not works:
+                if process is not None:
+                    await _end_chrome(process, port)
+                status = None
+        if status is None:
+            process, status = await _start_chrome(args, env, port)
+        # (pid, pid_start) lets liveness checks detect PID recycling.
+        pid_start = process_start_time(pid=process.pid)
 
         # The port answering is not proof it is OUR Chrome answering (a port
         # given with --port, or a launch by an older chrome-agent without the
@@ -311,43 +379,37 @@ async def launch_browser(
                 f"Port {port} is served by a different browser ({holder or 'unknown profile'}); "
                 f"this launch's Chrome could not take it. Launch again without --port, or pick a free port."
             )
+
+        # Phase 6: Register, still under the lock so that the name the window
+        # was labelled with is the name it gets.
+        instance_info = register(
+            working_dir=working_dir,
+            pid=process.pid,
+            browser_version=status.browser_version or "unknown",
+            user_data_dir=session_dir,
+            port_override=port,
+            registry_path=registry_path,
+            pid_start=pid_start,
+            name_override=instance_name,
+            launch=launch_record,
+            owner=owner,
+        )
+        instance_info.display = env.get("DISPLAY") if not headless else None
     finally:
         _release_launch_lock(lock_fd)
 
-    # Phase 6: Pin to desktop (Linux/X11, best-effort)
+    # Phase 7: Pin to desktop (Linux/X11, best-effort)
     # (Not for a browser sent to another display -- a restored one on a
     # virtual display -- which has no place on this display's desktops.)
     if pin_to_desktop and not headless and env.get("DISPLAY") == os.environ.get("DISPLAY"):
         await _move_to_launching_desktop(pid=process.pid, desktop=desktop)
 
-    # Phase 7: Register in the instance registry
-    if working_dir is None:
-        working_dir = os.getcwd()
-
-    instance_info = register(
-        working_dir=working_dir,
-        pid=process.pid,
-        browser_version=status.browser_version or "unknown",
-        user_data_dir=session_dir,
-        port_override=port,
-        registry_path=registry_path,
-        pid_start=pid_start,
-        name_override=instance_name,
-        launch=launch_record,
-        owner=owner,
-    )
-    instance_info.display = env.get("DISPLAY") if not headless else None
-
     # Phase 8: Spawn the per-instance supervisor (headed launches only). It is a
     # detached process -- it must survive the caller exiting (fire-and-forget
     # launch model) -- that holds a CDP connection and, when the browser/window
     # closes, retires the instance from the registry (and removes its session
-    # dir). While the browser is alive it also draws the window border, unless:
-    #   - --no-window-border (window_border is False), or
-    #   - a fingerprint profile is active: the in-page border/badge/title are
-    #     page-observable (a findable host element + a modified document.title),
-    #     and bot-defended sites -- exactly where fingerprinting is used -- are
-    #     where DOM/title-diffing detectors live. See the detection audit.
+    # dir). It draws the in-page marker only if asked to (page_marker):
+    # pages can read that (a host element + a modified document.title).
     # Headless launches get no supervisor (no window to close or mark); their
     # registry entries are reclaimed by the launch-time prune above / cleanup.
     # An owned one does: the supervisor is also what stops a browser once its
@@ -358,7 +420,7 @@ async def launch_browser(
             port=port,
             name=instance_info.name,
             registry_path=_resolve_path(registry_path),
-            draw_border=draw_border and not headless,
+            draw_border=draw_border,
             user_data_dir=session_dir,
             owner=owner,
         )

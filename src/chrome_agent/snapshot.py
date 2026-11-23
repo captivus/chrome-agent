@@ -80,7 +80,7 @@ _EXCLUDE_FILE_SUFFIXES = (".pma", ".tmp")
 # a browser's command line is what the user asked for and is replayed.
 _BASE_FLAGS = (
     "--remote-debugging-port=", "--user-data-dir=", "--no-first-run",
-    "--no-default-browser-check", "--password-store=basic",
+    "--no-default-browser-check", "--password-store=basic", "--window-name=",
 )
 
 
@@ -353,14 +353,9 @@ def _launch_record(entry: dict, name: str, tokens: list[str], pid: int | None) -
                             env["TZ"] = item[3:].decode(errors="replace")
             except OSError:
                 pass
-        supervisors = _supervisor_pids(name)
-        argv = supervisors[0][1] if supervisors else []
-        i = argv.index("chrome_agent.supervisor") if argv else 0
-        # PORT NAME REGISTRY DRAW_BORDER [USER_DATA_DIR] follow the module name.
-        border = argv[i + 4] == "1" if len(argv) > i + 4 else not headless
         record = {
             "headless": headless, "chrome_args": chrome_args,
-            "env": env, "window_border": border,
+            "env": env, "window_label": not headless, "page_marker": False,
         }
     # The profile location is handled separately (profile_override), never
     # replayed as a raw flag.
@@ -1278,7 +1273,10 @@ def restore_version(
         headless=headless,
         working_dir=working_dir,
         extra_args=extra_args,
-        window_border=launch.get("window_border", True),
+        # A snapshot from before the marker left the page has only
+        # "window_border": its label comes back, its in-page marker does not.
+        window_label=launch.get("window_label", launch.get("window_border", True)),
+        page_marker=launch.get("page_marker", False),
         profile_dir=None if override else profile_dir,
         instance_name=name,
         desktop=target_desktop,

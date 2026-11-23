@@ -258,7 +258,7 @@ def _print_static_usage() -> None:
     print("Usage: chrome-agent <command> [args...]\n")
     print("Operational commands:")
     print("  launch [--display virtual|desktop] [--keep] [--headless] [--port PORT]")
-    print("         [--fingerprint PATH] [--no-window-border] [-- CHROME_ARGS]       Launch Chrome")
+    print("         [--fingerprint PATH] [--no-window-label] [--page-marker] [-- CHROME_ARGS]  Launch Chrome")
     print("  status [<instance>]                                    List instances: display, owner, tabs")
     print("  status --unregistered                                  List chrome-agent browsers missing from the registry")
     print("  attach <instance> [+Event ...] [TARGET]                Attach for events")
@@ -370,7 +370,8 @@ async def _run_launch(args: list[str]) -> None:
     fingerprint_path = None
     headless = False
     port_override = None
-    window_border = True
+    window_label = True
+    page_marker = False
     display = None
     keep = False
     extra_args = []
@@ -392,8 +393,11 @@ async def _run_launch(args: list[str]) -> None:
         elif args[i] == "--headless":
             headless = True
             i += 1
-        elif args[i] == "--no-window-border":
-            window_border = False
+        elif args[i] in ("--no-window-label", "--no-window-border"):  # the latter: its old name
+            window_label = False
+            i += 1
+        elif args[i] == "--page-marker":
+            page_marker = True
             i += 1
         elif args[i] == "--port" and i + 1 < len(args):
             try:
@@ -415,7 +419,8 @@ async def _run_launch(args: list[str]) -> None:
             fingerprint=fingerprint_path,
             headless=headless,
             extra_args=extra_args,
-            window_border=window_border,
+            window_label=window_label,
+            page_marker=page_marker,
             display=display,
             owner=owner,
         )
@@ -1184,7 +1189,7 @@ def _run_snapshots(args: list[str]) -> None:
                 launch = state.get("launch", {})
                 flags = " ".join(launch.get("chrome_args", [])) or "(none)"
                 print(f"  launch    {'headless' if launch.get('headless') else 'headed'}, "
-                      f"border {'on' if launch.get('window_border') else 'off'}, flags: {flags}")
+                      f"page marker {'on' if launch.get('page_marker') else 'off'}, flags: {flags}")
                 virtual = launch.get("virtual_display")
                 if virtual:
                     print(f"  display   {virtual['display']} (virtual: {' '.join(virtual['server'])})")

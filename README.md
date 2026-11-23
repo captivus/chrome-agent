@@ -229,7 +229,7 @@ An attach session **exits on its own once it has outlived its purpose** -- when 
 ## Operational Commands
 
 ```
-chrome-agent launch [--display virtual|desktop] [--keep] [--headless] [--fingerprint PATH] [--port PORT] [--no-window-border]
+chrome-agent launch [--display virtual|desktop] [--keep] [--headless] [--fingerprint PATH] [--port PORT] [--no-window-label] [--page-marker]
 chrome-agent status [<instance|glob>]
 chrome-agent attach <instance|glob> [+Event ...] [--target SPEC | --target-id ID | --target-index N | --url SUBSTRING]
 chrome-agent stop <instance|glob> [--target SPEC | --target-id ID | --target-index N | --url SUBSTRING]
@@ -300,7 +300,7 @@ A snapshot holds everything needed to bring an instance back as it was:
 - **Windows and tabs**, with each window's size, position and active tab.
 - **Tab order**, window by window, as the tabs sit on screen. CDP has no command for tab order (`Target.getTargets` lists pages in an order of its own), so `save`, `status` and selecting a tab by number load a tiny bundled extension over CDP for a moment (about a tenth of a second), read the order from Chrome's extension API, and uninstall it; an extension loaded this way does not survive a restart, so it never ends up in a saved profile. Where Chrome refuses (extensions disabled by policy or flag), tabs fall back to target-id order -- for numbering too, so `status` and `--target N` still agree.
 - **Name, port and working directory**, so an agent or script that addresses `mysite-01` (or its port) carries on unchanged. A fresh `launch` avoids the ports the last `save --all` will restore onto.
-- **Launch settings** -- headless, extra Chrome flags, fingerprint flags and TZ, window border, and a custom `--user-data-dir` if one was given.
+- **Launch settings** -- headless, extra Chrome flags, fingerprint flags and TZ, window label and page marker, and a custom `--user-data-dir` if one was given.
 - **The virtual desktop** of each window (Linux/X11), or -- for a browser kept off-screen on a virtual X display (Xvfb, Xvnc, Xephyr) -- that display and the command that started its server.
 - **`attach` observers** subscribed to the instance. One that wrote to a file (including a shell loop that re-attaches) is restarted on restore; one whose output was piped to a reader that is gone is printed as the command to run.
 
@@ -368,16 +368,23 @@ async with CDPClient(ws_url=get_ws_url(port=9222)) as cdp:
 
 54 typed domain classes with snake_case methods, generated from Chrome's protocol schema. They are an optional convenience layer -- a point-in-time snapshot, not a gate. For any method newer than the snapshot, call `CDPClient.send(method=..., params=...)` directly (see [Tracks the running browser, not its own version](#tracks-the-running-browser-not-its-own-version)).
 
-## Window Border
+## Telling agent windows apart
 
-So you can tell an agent-driven window apart from your own Chrome windows, every launched browser is marked by default: a colored border + corner badge around each tab (a stable, per-instance color derived from the instance name), and a title prefix so the window reads as `🤖 <instance> — <the page's own title>` in the taskbar / Alt-Tab. The marker is drawn in a closed shadow DOM and adds no automation-detection signal (verified against bot.sannysoft.com and CreepJS).
+Every headed browser's window is named `🤖 <instance>` through Chrome's own `--window-name`. That name lives with the window manager (taskbar, Alt-Tab, the window title); it replaces the page title there, pages cannot read it, and windows opened later from the same browser do not carry it. The tab keeps the page's own title.
 
 ```bash
-chrome-agent launch                     # marked (default)
-chrome-agent launch --no-window-border  # no marker
+chrome-agent launch                     # named window; nothing added to pages (default)
+chrome-agent launch --no-window-label   # no name (--no-window-border, its old name, still works)
+chrome-agent launch --page-marker       # also draw a border, badge and title prefix in every page
 ```
 
-The marker is suppressed automatically when running `--headless` (no visible window) or with `--fingerprint` (the in-page marker is page-observable, and stealth is the point on the sites where fingerprinting is used).
+`--page-marker` is the marker every launch used to have. **Pages can read it**: it changes `document.title` and adds an element to the document, and a site can test for both. (Earlier versions of this README said it added no detection signal. That was wrong: bot.sannysoft.com and CreepJS do not look for it, but it is readable.) It is ignored under `--headless` and `--fingerprint`.
+
+## Rendering on a virtual display
+
+An Xvfb has no GPU behind its OpenGL, so Chrome there would render with Mesa on the CPU and give pages no WebGL. On a virtual display chrome-agent starts Chrome with `--use-angle=vulkan`, which reaches the GPU without the X server. The first such launch checks what the browser really renders with; if that is not hardware (or Chrome does not start), it is started again without the flag, as before, and a "not hardware" answer is remembered in `~/.cache/chrome-agent/vulkan.json` until Chrome, the kernel or the NVIDIA driver changes. With no GPU render node the flag is never tried. Passing your own `--use-angle`, `--use-gl`, `--disable-gpu`, `--use-vulkan` or `--enable-unsafe-swiftshader` turns this off. Fresh browsers on a virtual display fill its 1920x1080 screen unless you place or size the window yourself.
+
+What still differs from a person's Chrome: a new profile has no history or cookies, the virtual screen runs at 60 Hz with no panel, and an attached DevTools client may be observable.
 
 ## Browser Fingerprinting
 
