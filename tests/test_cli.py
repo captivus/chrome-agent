@@ -554,6 +554,148 @@ def test_stop_pattern_no_match_exits_nonzero(tmp_path, monkeypatch, capsys):
     assert "matched no instances" in capsys.readouterr().err
 
 
+def test_stop_positional_tab_id_is_refused_and_stops_nothing(tmp_path, monkeypatch, capsys):
+    """`stop INSTANCE TABID` must never stop the browser.
+
+    The extra positional argument used to be ignored, so the whole browser was
+    stopped (and its profile, with an unsaved signed-in session, deleted) when
+    the caller meant to close one tab. It is now refused, naming the command
+    that closes the tab, before anything is looked up or stopped.
+    """
+    from chrome_agent import cli, registry
+
+    _seed_registry(tmp_path, monkeypatch, "avail-test-01")
+    monkeypatch.setattr(registry, "stop", lambda **kwargs: pytest.fail("must not stop"))
+    monkeypatch.setattr(registry, "lookup", lambda **kwargs: pytest.fail("must not look up"))
+
+    with pytest.raises(SystemExit) as exc_info:
+        cli._run_stop(args=["avail-test-01", "4BFB52B7"], target_spec=None, target_by=None)
+
+    assert exc_info.value.code == 1
+    err = capsys.readouterr().err
+    assert "Nothing was stopped" in err
+    assert "chrome-agent stop avail-test-01 --target-id 4BFB52B7" in err
+
+
+def test_stop_positional_extra_with_target_flag_is_refused(tmp_path, monkeypatch, capsys):
+    """An extra positional argument is refused even alongside a selector flag."""
+    from chrome_agent import cli, registry
+
+    _seed_registry(tmp_path, monkeypatch, "mysite-01")
+    monkeypatch.setattr(registry, "stop", lambda **kwargs: pytest.fail("must not stop"))
+
+    with pytest.raises(SystemExit) as exc_info:
+        cli._run_stop(args=["mysite-01", "4BFB52B7"], target_spec="1", target_by="index")
+
+    assert exc_info.value.code == 1
+    assert "Nothing was stopped" in capsys.readouterr().err
+
+
+def test_stop_selector_flag_missing_value_is_refused(tmp_path, monkeypatch, capsys):
+    """`stop INSTANCE --target-id` (no value) is left in args by _extract_flags;
+    it must be refused, not taken as a plain stop."""
+    from chrome_agent import cli, registry
+
+    _seed_registry(tmp_path, monkeypatch, "mysite-01")
+    monkeypatch.setattr(registry, "stop", lambda **kwargs: pytest.fail("must not stop"))
+
+    args, spec, by = cli._extract_flags(["stop", "mysite-01", "--target-id"])
+    assert spec is None
+    with pytest.raises(SystemExit) as exc_info:
+        cli._run_stop(args=args[1:], target_spec=spec, target_by=by)
+
+    assert exc_info.value.code == 1
+    err = capsys.readouterr().err
+    assert "--target-id needs a value" in err
+
+
+def test_stop_pattern_with_positional_target_is_refused(tmp_path, monkeypatch, capsys):
+    """A multi-match pattern plus a positional target stops none of the matches."""
+    from chrome_agent import cli, registry
+
+    _seed_registry(tmp_path, monkeypatch, "mysite-01", "mysite-02")
+    monkeypatch.setattr(registry, "stop", lambda **kwargs: pytest.fail("must not stop"))
+
+    with pytest.raises(SystemExit) as exc_info:
+        cli._run_stop(args=["mysite-*", "4BFB52B7"], target_spec=None, target_by=None)
+
+    assert exc_info.value.code == 1
+    assert "Nothing was stopped" in capsys.readouterr().err
+
+
+def test_stop_instance_alone_still_stops_it(tmp_path, monkeypatch, capsys):
+    """Plain `stop INSTANCE` stops that browser, with no target."""
+    from chrome_agent import cli, registry
+
+    _seed_registry(tmp_path, monkeypatch, "mysite-01", "mysite-02")
+    calls = []
+    monkeypatch.setattr(
+        registry,
+        "stop",
+        lambda instance_name, target_id=None, **kwargs: calls.append((instance_name, target_id))
+        or f"Stopped {instance_name}",
+    )
+
+    cli._run_stop(args=["mysite-01"], target_spec=None, target_by=None)
+
+    assert calls == [("mysite-01", None)]
+    assert "Stopped mysite-01" in capsys.readouterr().out
+
+
+def test_stop_target_id_flag_closes_only_that_tab(tmp_path, monkeypatch, capsys):
+    """`stop INSTANCE --target-id ID` passes the resolved tab to registry.stop
+    (Target.closeTarget), never a whole-browser stop."""
+    from chrome_agent import attach, cdp_client, cli, registry
+    from chrome_agent.registry import InstanceInfo
+
+    _seed_registry(tmp_path, monkeypatch, "mysite-01")
+    monkeypatch.setattr(
+        registry, "lookup",
+        lambda instance_name, registry_path=None: InstanceInfo(
+            name=instance_name, port=59999, pid=1, browser_version="x", alive=True
+        ),
+    )
+    monkeypatch.setattr(cdp_client, "get_ws_url", lambda **kwargs: "ws://unused")
+
+    class _FakeCDP:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(cdp_client, "CDPClient", _FakeCDP)
+    seen = {}
+
+    async def _resolve(cdp, spec, by):
+        seen["spec"], seen["by"] = spec, by
+        return "4BFB52B7FULLID"
+
+    monkeypatch.setattr(attach, "resolve_page_target", _resolve)
+    calls = []
+    monkeypatch.setattr(
+        registry, "stop",
+        lambda instance_name, target_id=None, **kwargs: calls.append((instance_name, target_id))
+        or f"Closed tab {target_id[:8]} in {instance_name}",
+    )
+
+    cli._run_stop(args=["mysite-01"], target_spec="4BFB52B7", target_by="id")
+
+    assert seen == {"spec": "4BFB52B7", "by": "id"}
+    assert calls == [("mysite-01", "4BFB52B7FULLID")]
+    assert "Closed tab 4BFB52B7" in capsys.readouterr().out
+
+
+def test_stop_help_names_the_tab_flag():
+    """The usage text shows the flag form for closing a tab, not a bare TARGET."""
+    result = _run_cli("--help")
+    assert "stop <instance> --target-id ID" in result.stdout
+    assert "stop <instance> [TARGET]" not in result.stdout
+
+
 def test_status_pattern_lists_only_matches(tmp_path, monkeypatch, capsys):
     """`status '<glob>'` filters the listing to the matching instances."""
     from chrome_agent import cli

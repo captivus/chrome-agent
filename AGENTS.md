@@ -220,7 +220,7 @@ A one-shot against multiple tabs without a specifier is an error that lists them
 
 Length is the discriminator, **not** range: a mistyped `--target 5` against 3 tabs stays a plain out-of-range error rather than silently resolving to whichever tab's id happens to start with `5`. Each failure names the flag that forces the other reading.
 
-**`--target-id`, `--target-index` and `--url` skip the inference entirely.** Use `stop --target-id` to close a tab (an id cannot point at a different tab later); `--target-id` is also required for an **all-digit** id prefix shorter than 8 characters — a short prefix containing any letter (`--target 956F`) is unambiguous and needs no flag.
+**`--target-id`, `--target-index` and `--url` skip the inference entirely.** Use `stop --target-id` to close a tab (an id cannot point at a different tab later) -- the flag is required: `stop` takes exactly one positional argument, and a bare tab id after the instance (`stop mysite-01 65602889`) is refused with nothing stopped, never read as "stop the browser"; `--target-id` is also required for an **all-digit** id prefix shorter than 8 characters — a short prefix containing any letter (`--target 956F`) is unambiguous and needs no flag.
 
 ## Selecting instances by pattern
 

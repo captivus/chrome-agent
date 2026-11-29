@@ -263,7 +263,8 @@ def _print_static_usage() -> None:
     print("  status --unregistered                                  List chrome-agent browsers missing from the registry")
     print("  attach <instance> [+Event ...] [TARGET]                Attach for events")
     print("  help [<instance>] [Domain | Domain.method]             Protocol discovery")
-    print("  stop <instance> [TARGET]                               Stop a browser, or close one tab")
+    print("  stop <instance>                                        Stop a browser (its profile is deleted)")
+    print("  stop <instance> --target-id ID                         Close one tab (or any TARGET selector)")
     print("  stop --orphans                                         Stop browsers whose agent session has exited")
     print("  keep <instance>                                        Release from its agent session: runs until stopped")
     print("  move <instance> --to desktop|virtual                   Move a browser between your screen and a virtual display")
@@ -595,6 +596,10 @@ def _run_help(args: list[str]) -> None:
         sys.exit(1)
 
 
+STOP_USAGE = ("chrome-agent stop <instance> "
+              "[--target-id ID | --target SPEC | --target-index N | --url SUBSTRING]")
+
+
 def _run_stop(args: list[str], target_spec: str | None, target_by: str | None) -> None:
     """Stop one or more browser instances, or close a specific tab.
 
@@ -615,7 +620,23 @@ def _run_stop(args: list[str], target_spec: str | None, target_by: str | None) -
 
     if not args:
         print("Error: stop requires an instance name", file=sys.stderr)
-        print("Usage: chrome-agent stop <instance> [--target SPEC | --target-id ID | --target-index N | --url SUBSTRING]", file=sys.stderr)
+        print(f"Usage: {STOP_USAGE}", file=sys.stderr)
+        sys.exit(1)
+
+    # Exactly one positional argument: the instance. Anything else is refused
+    # before a single instance is looked at. Ignoring it is how
+    # `stop INSTANCE TABID` once stopped the whole browser -- deleting its
+    # profile and an unsaved signed-in session with it -- when the caller
+    # meant to close one tab. A tab is named only by a selector flag.
+    if len(args) > 1:
+        extra = args[1:]
+        print(f"Error: stop takes one instance and no other arguments; got {' '.join(extra)!r}. "
+              "Nothing was stopped.", file=sys.stderr)
+        if len(extra) == 1 and extra[0] in TARGET_FLAGS:
+            print(f"{extra[0]} needs a value.", file=sys.stderr)
+        elif len(extra) == 1 and not extra[0].startswith("-"):
+            print(f"To close one tab: chrome-agent stop {args[0]} --target-id {extra[0]}", file=sys.stderr)
+        print(f"Usage: {STOP_USAGE}", file=sys.stderr)
         sys.exit(1)
 
     try:
