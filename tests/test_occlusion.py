@@ -13,6 +13,7 @@ test can see the fault, and that ``status`` reports it.
 import asyncio
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -79,12 +80,12 @@ def browsers(tmp_path, display_dir, stand_in_desktop):
     base = os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()
     launched, profiles = [], []
 
-    def launch(name: str):
+    def launch(name: str, owner: dict | None = None):
         profile = tempfile.mkdtemp(prefix="occlusion-test-", dir=base)
         profiles.append(profile)
         info = asyncio.run(launcher.launch_browser(
             registry_path=registry, instance_name=name, working_dir=str(tmp_path),
-            display="virtual", profile_dir=profile,
+            display="virtual", profile_dir=profile, owner=owner,
         ))
         launched.append(name)
         return info
@@ -115,6 +116,59 @@ async def _probe(port: int) -> tuple[str, float]:
             params={"type": "mouseMoved", "x": 120, "y": 140},
         ), timeout=15)
         return state, time.monotonic() - start
+
+
+def test_bare_status_makes_no_connections_to_another_sessions_browser(browsers, monkeypatch, capsys):
+    import json
+
+    from chrome_agent import cli, owner, registry
+    from chrome_agent.cdp_client import get_ws_url
+
+    launch, registry_path = browsers
+    monkeypatch.setenv("CHROME_AGENT_OWNER_PID", str(os.getpid()))
+    own = launch("own-01", owner=owner.find_owner())
+    other = launch("other-01", owner=owner._record(os.getppid(), "process"))
+
+    async def add_tab():
+        async with CDPClient(ws_url=get_ws_url(port=other.port, target_type="browser")) as cdp:
+            await cdp.send(method="Target.createTarget", params={"url": "about:blank"})
+
+    asyncio.run(add_tab())
+    monkeypatch.setattr(registry, "REGISTRY_PATH", registry_path)
+    # Exercise the port-based liveness fallback too, as with a PID from a
+    # different namespace. The real Chrome still claims the listening port.
+    process_is_ours = registry.process_is_ours
+    monkeypatch.setattr(registry, "process_is_ours",
+                        lambda **kw: kw["pid"] != other.pid and process_is_ours(**kw))
+
+    connections = []
+
+    def record_connect(connect):
+        def recorded(sock, address):
+            if sock.family in (socket.AF_INET, socket.AF_INET6):
+                connections.append(address[1])
+            return connect(sock, address)
+        return recorded
+
+    monkeypatch.setattr(socket.socket, "connect", record_connect(socket.socket.connect))
+    monkeypatch.setattr(socket.socket, "connect_ex", record_connect(socket.socket.connect_ex))
+    monkeypatch.setattr(sys, "argv", ["chrome-agent", "status"])
+    cli.main()
+    assert own.port in connections
+    assert other.port not in connections
+    data = {entry["name"]: entry for entry in json.loads(capsys.readouterr().out)}
+    assert data[own.name]["targets"][0]["visibility"] == "visible"
+    assert data[other.name]["alive"] is True
+    assert data[other.name]["targets_skipped"] is True
+    assert data[other.name]["targets"] == []
+
+    monkeypatch.setattr(sys, "argv", ["chrome-agent", "status", other.name])
+    cli.main()
+    assert other.port in connections
+    (detail,) = json.loads(capsys.readouterr().out)
+    assert detail["targets_skipped"] is False
+    assert len(detail["targets"]) == 2
+    assert any(t["visibility"] == "visible" for t in detail["targets"])
 
 
 def test_several_browsers_on_one_display_all_stay_visible(browsers):

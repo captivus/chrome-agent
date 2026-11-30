@@ -396,6 +396,8 @@ def _instance_is_alive(
     port: int,
     pid_start: str | None = None,
     user_data_dir: str = "",
+    *,
+    probe_port: bool = True,
 ) -> bool:
     """Whether a registered instance is still usable.
 
@@ -421,7 +423,8 @@ def _instance_is_alive(
     """
     if process_is_ours(pid=pid, expected_start=pid_start):
         return True
-    if not _port_is_listening(port):
+    listening = _port_is_listening(port) if probe_port else bool(_listening_inodes(port))
+    if not listening:
         return False
     claimants = _cdp_port_claimants(port=port)
     if not claimants:
@@ -595,8 +598,10 @@ def lookup(
 
 def enumerate_instances(
     registry_path: str | None = None,
+    *,
+    probe_ports: bool = True,
 ) -> list[InstanceInfo]:
-    """List all registered instances with liveness status."""
+    """List registered instances with liveness, optionally without opening sockets."""
     path = _resolve_path(registry_path)
     registry = _load_registry(path)
 
@@ -607,6 +612,7 @@ def enumerate_instances(
             entry["port"],
             pid_start=entry.get("pid_start"),
             user_data_dir=entry.get("user_data_dir", ""),
+            probe_port=probe_ports,
         )
         results.append(InstanceInfo(
             name=name,

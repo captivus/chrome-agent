@@ -164,7 +164,7 @@ class CDPClient:
         self._pending.clear()
 
 
-def get_targets(port: int = 9222) -> list[dict]:
+def get_targets(port: int = 9222, *, host: str = "localhost") -> list[dict]:
     """Query Chrome's /json endpoint for available targets.
 
     Returns a list of target dicts, each with 'type', 'url', 'title',
@@ -174,7 +174,7 @@ def get_targets(port: int = 9222) -> list[dict]:
     Raises ConnectionError if no browser is listening on the port.
     """
     try:
-        req = urllib.request.Request(f"http://localhost:{port}/json")
+        req = urllib.request.Request(f"http://{host}:{port}/json")
         with urllib.request.urlopen(req, timeout=2) as resp:
             return json.loads(resp.read())
     except Exception as exc:
@@ -184,7 +184,7 @@ def get_targets(port: int = 9222) -> list[dict]:
         ) from exc
 
 
-def get_ws_url(port: int = 9222, target_type: str = "page") -> str:
+def get_ws_url(port: int = 9222, target_type: str = "page", *, host: str = "localhost") -> str:
     """Get the WebSocket debugger URL for the first target of the given type.
 
     For target_type="browser", queries /json/version for the browser-level
@@ -196,7 +196,7 @@ def get_ws_url(port: int = 9222, target_type: str = "page") -> str:
     """
     if target_type == "browser":
         try:
-            req = urllib.request.Request(f"http://localhost:{port}/json/version")
+            req = urllib.request.Request(f"http://{host}:{port}/json/version")
             with urllib.request.urlopen(req, timeout=2) as resp:
                 data = json.loads(resp.read())
                 return data["webSocketDebuggerUrl"]
@@ -206,7 +206,7 @@ def get_ws_url(port: int = 9222, target_type: str = "page") -> str:
                 f"Start one with: chrome-agent launch"
             ) from exc
 
-    targets = get_targets(port=port)
+    targets = get_targets(port=port, host=host)
     for target in targets:
         if target.get("type") == target_type:
             ws_url = target.get("webSocketDebuggerUrl")

@@ -281,7 +281,7 @@ def test_order_targets_sorts_by_window_then_position(monkeypatch):
         return positions
 
     monkeypatch.setattr("chrome_agent.cdp_client.CDPClient", FakeClient)
-    monkeypatch.setattr("chrome_agent.cdp_client.get_ws_url", lambda port, target_type: "ws://x")
+    monkeypatch.setattr("chrome_agent.cdp_client.get_ws_url", lambda **kwargs: "ws://x")
     monkeypatch.setattr(taborder, "tab_positions", fake_positions)
 
     assert instance_status.order_targets({9222: targets}) == {9222}
@@ -294,7 +294,7 @@ def test_order_targets_sorts_by_window_then_position(monkeypatch):
 def test_order_targets_keeps_listing_when_order_unreadable(monkeypatch):
     from chrome_agent import instance_status
 
-    def refuse(port, target_type):
+    def refuse(**kwargs):
         raise ConnectionError("nothing there")
 
     monkeypatch.setattr("chrome_agent.cdp_client.get_ws_url", refuse)

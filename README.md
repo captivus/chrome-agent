@@ -87,8 +87,13 @@ Requires Google Chrome or Chromium installed on the system. Runtime dependencies
 chrome-agent launch
 # {"name": "myproject-01", "port": 9222, "pid": 58469, "browser_version": "Chrome/147", "display": {"kind": "desktop", "display": ":1"}, "owner": null}
 
-# Check what's running
+# List running browsers
 chrome-agent status
+# myproject-01  port 9222  [desktop :1]  kept
+#   (tab details skipped: all-instance status only connects to verified browsers you own)
+
+# List the tabs in this browser
+chrome-agent status myproject-01
 # myproject-01  port 9222  [desktop :1]  kept
 #   [1] 956FD3C2  https://example.com  "Example Domain"
 
@@ -249,8 +254,8 @@ chrome-agent --version
 | Command | Description |
 |---------|-------------|
 | `launch` | Find Chrome, launch with CDP enabled. Auto-allocates a port and names the instance from the current directory. From an AI agent's session the browser goes on a managed virtual display and is tied to that session; from your terminal it opens on your desktop and runs until stopped. `--display virtual\|desktop` and `--keep` override -- see [Agent browsers](#agent-browsers-off-your-screen-and-gone-with-the-agent). |
-| `status` | List running instances with their page targets (IDs, URLs, titles), in the order the tabs sit on screen, window by window, numbered `[1]`, `[2]`, ... left to right -- the numbers `--target N` and `--target-index N` select. If the order cannot be read, `status` says so and numbers tabs by target id instead. Accepts a glob to list a matching subset. Each header says where the browser is -- `[desktop :1]` on your screen, `[Xvfb :100]` on a virtual X display (Xvfb, Xvnc, Xephyr), `[headless]` with no window -- and who it belongs to: `owner claude-code pid 9669` for an agent session's browser (`(yours)` when you are that session), `kept` for one with no owner, `ORPHAN` when its owner has exited. The JSON form carries `display` and `owner` fields for every live instance. |
-| `attach` | Persistent event observation with isolated subscriptions. Use `--target` (fewer than 8 digits is a tab number, anything else a target-id prefix), `--url substring`, or the explicit `--target-id` / `--target-index` for multi-tab browsers. Tab `N` is the Nth tab on screen, as `status` numbers them. |
+| `status` | List registered instances with liveness, display and owner. Bare `status` reads tab details only from verified browsers owned by your session. `status <instance>` and `status '<glob>'` connect to the selected browsers to read tab details. |
+| `attach` | Persistent event observation with isolated subscriptions. Use `--target` (fewer than 8 digits is a tab number, anything else a target-id prefix), `--url substring`, or the explicit `--target-id` / `--target-index` for multi-tab browsers. Tab `N` is the Nth tab on screen when tab order is available. |
 | `stop` | Gracefully shut down a browser instance (`Browser.close`) or close a specific tab (`Target.closeTarget`). Accepts a glob, stopping every matching instance. Use `--target` or `--url` to close a single tab without affecting the browser; because this closes a tab, prefer `--target-id`: an id never changes, while a tab's number shifts whenever tabs are opened, closed or dragged. The tab is named only by one of these flags: any other argument after the instance (such as a bare tab id) is refused, and nothing is stopped. |
 | `help` | Query the browser's protocol schema. Lists domains, commands, events, parameters. |
 | `stop --orphans` | Stop every browser whose owning agent session has exited. Normally each one's supervisor does this by itself within seconds; this is the sweep for when it could not. |
@@ -262,6 +267,10 @@ chrome-agent --version
 | `snapshots` | List, inspect (`show`) and delete (`rm`) saved snapshots; back up the encryption key. |
 | `completions` | `zsh` prints a shell completion; `instances`, `methods` and `events` print `name:description` lines for the registered instances and for the running browser's CDP protocol (what the completion reads as you type). |
 | `--version` | Print the installed chrome-agent version (`-V` alias) and exit. |
+
+Each `status` header shows where the browser is (`[desktop :1]`, `[Xvfb :100]`, or `[headless]`) and its owner. `(yours)` marks your session's browsers, `kept` marks a browser with no session owner, and `ORPHAN` marks one whose owner exited. The JSON form includes `display` and `owner`. Bare `status` leaves debugging ports alone for kept browsers, browsers owned by other sessions, and ports it cannot verify as yours. It labels those live entries as skipped (`targets_skipped: true` in JSON).
+
+When `status` reads tab details, it lists IDs, URLs, titles, and page visibility for headed browsers. It numbers tabs in on-screen order, left to right and window by window, when it can read that order. Those numbers match `--target N` and `--target-index N`. When the order is unavailable, `status` says so and numbers tabs by target ID. Use a tab ID in that case.
 
 Instances are tracked in a registry at `/tmp/chrome-agent/registry.json`. A headed browser's instance is **automatically removed from the registry when its window is closed** (its session directory is cleaned up too), so `status` reflects what is actually running. Liveness is determined by **process identity plus port attribution**, not a bare PID-existence check: the recorded PID counts only if it is a live process of the launching user whose start time matches what was recorded at launch (so a recycled or namespace-local PID never masquerades as the browser), and a listening CDP port counts only if a process claiming that port with this instance's profile directory can be found -- so browsers started via wrapper/snap launchers (which fork the real browser into another process) are still reported correctly, while a port since claimed by a *different* browser is not mistaken for this one. A **transient connection drop does not retire a live instance**: a host suspend/resume severs the supervisor's CDP connection while Chrome keeps running, so the supervisor reconnects and keeps supervising; retirement happens only once the CDP port stops listening. `cleanup` removes any entries that remain (headless instances, or browsers that were killed abruptly).
 
@@ -298,7 +307,7 @@ A snapshot holds everything needed to bring an instance back as it was:
 - **The profile** -- cookies, localStorage, IndexedDB, saved logins -- minus caches and components Chrome re-downloads on its own (a real profile is typically 5-20 MB saved).
 - **Every cookie the browser holds in memory**, including session cookies that are never written to disk; they are set again on restore before any tab loads.
 - **Windows and tabs**, with each window's size, position and active tab.
-- **Tab order**, window by window, as the tabs sit on screen. CDP has no command for tab order (`Target.getTargets` lists pages in an order of its own), so `save`, `status` and selecting a tab by number load a tiny bundled extension over CDP for a moment (about a tenth of a second), read the order from Chrome's extension API, and uninstall it; an extension loaded this way does not survive a restart, so it never ends up in a saved profile. Where Chrome refuses (extensions disabled by policy or flag), tabs fall back to target-id order -- for numbering too, so `status` and `--target N` still agree.
+- **Tab order**, window by window, as the tabs sit on screen. CDP has no command for tab order (`Target.getTargets` lists pages in an order of its own), so `save`, detailed `status` and selecting a tab by number load a tiny bundled extension over CDP for a moment (about a tenth of a second), read the order from Chrome's extension API, and uninstall it. The extension is gone at browser restart. When Chrome refuses the extension (for example, when policy disables extensions), these commands fall back to target-ID order.
 - **Name, port and working directory**, so an agent or script that addresses `mysite-01` (or its port) carries on unchanged. A fresh `launch` avoids the ports the last `save --all` will restore onto.
 - **Launch settings** -- headless, extra Chrome flags, fingerprint flags and TZ, window border, and a custom `--user-data-dir` if one was given.
 - **The virtual desktop** of each window (Linux/X11), or -- for a browser kept off-screen on a virtual X display (Xvfb, Xvnc, Xephyr) -- that display and the command that started its server.

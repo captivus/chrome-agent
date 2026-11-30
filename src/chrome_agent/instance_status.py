@@ -15,12 +15,14 @@ from .registry import (
     InstanceNotFoundError,
     enumerate_instances,
     lookup,
+    port_listener_profile,
     resolve_instance_names,
 )
 
 logger = logging.getLogger(__name__)
 
 TARGET_ID_LENGTH = 8
+STATUS_HOST = "127.0.0.1"
 
 
 @dataclass
@@ -65,6 +67,8 @@ class InstanceStatus:
     owner_alive: bool | None = None
     # Whether the owner is the session asking (the caller's own browser).
     yours: bool = False
+    # A passive overview left the browser's debugging port alone.
+    targets_skipped: bool = False
 
     @property
     def orphaned(self) -> bool:
@@ -77,7 +81,7 @@ def query_targets(*, port: int) -> list[PageTarget]:
     Filters for type=="page" only. Returns empty list on any failure.
     """
     try:
-        req = urllib.request.Request(f"http://localhost:{port}/json")
+        req = urllib.request.Request(f"http://{STATUS_HOST}:{port}/json")
         with urllib.request.urlopen(req, timeout=2) as resp:
             all_targets = json.loads(resp.read())
     except Exception:
@@ -119,7 +123,7 @@ def order_targets(targets_by_port: dict[int, list[PageTarget]]) -> set[int]:
 
     async def one(port: int, targets: list[PageTarget]) -> None:
         try:
-            async with CDPClient(ws_url=get_ws_url(port=port, target_type="browser")) as cdp:
+            async with CDPClient(ws_url=get_ws_url(port=port, target_type="browser", host=STATUS_HOST)) as cdp:
                 positions = await tab_positions(cdp)
         except Exception:
             return
@@ -193,7 +197,7 @@ def check_visibility(targets_by_port: dict[int, list[PageTarget]]) -> None:
 
     async def one(port: int, targets: list[PageTarget]) -> None:
         try:
-            async with CDPClient(ws_url=get_ws_url(port=port, target_type="browser")) as cdp:
+            async with CDPClient(ws_url=get_ws_url(port=port, target_type="browser", host=STATUS_HOST)) as cdp:
                 await asyncio.gather(*(tab(cdp, t) for t in targets))
         except Exception:
             return
@@ -242,6 +246,7 @@ def get_instance_status(
     registry_path: str | None = None,
     order_tabs: bool = False,
     visibility: bool = False,
+    passive_unowned: bool = False,
 ) -> list[InstanceStatus]:
     """Get status for all instances, one named instance, or a matched set.
 
@@ -249,12 +254,15 @@ def get_instance_status(
     single-element list, raising InstanceNotFoundError if not found) or a glob
     pattern, which returns every matching instance in name order.
     When instance_name is None, returns all registered instances.
+    With passive_unowned, that overview only contacts debugging ports whose
+    listening browser can be verified as belonging to the caller's session.
 
     Each instance is enriched with live page target data from Chrome.
     Dead instances have empty target lists. ``order_tabs`` lists each
     browser's tabs in on-screen order (see order_targets); otherwise they are
     numbered by target id.
     """
+    passive_overview = passive_unowned and instance_name is None
     if instance_name is not None:
         names = resolve_instance_names(
             name_or_pattern=instance_name,
@@ -265,7 +273,7 @@ def get_instance_status(
             for name in names
         ]
     else:
-        instances = enumerate_instances(registry_path=registry_path)
+        instances = enumerate_instances(registry_path=registry_path, probe_ports=not passive_overview)
 
     from .desktop import browser_placements
     from .owner import find_owner, owner_alive, same_owner
@@ -275,33 +283,37 @@ def get_instance_status(
 
     results = []
     for info in instances:
-        if info.alive:
-            targets = query_targets(port=info.port)
-        else:
-            targets = []
+        yours = same_owner(info.owner, caller)
+        # The registry entry's owner alone is insufficient when another
+        # browser has taken over its port.
+        targets_skipped = info.alive and passive_overview and not (
+            yours and info.user_data_dir and port_listener_profile(info.port) == info.user_data_dir
+        )
 
         results.append(InstanceStatus(
             name=info.name,
             port=info.port,
             alive=info.alive,
-            targets=targets,
+            targets=query_targets(port=info.port) if info.alive and not targets_skipped else [],
             placement=placements.get(info.port) if info.alive else None,
             owner=info.owner,
             owner_alive=owner_alive(info.owner) if info.owner else None,
-            yours=same_owner(info.owner, caller),
+            yours=yours,
+            targets_skipped=targets_skipped,
         ))
 
+    inspected = [s for s in results if s.alive and not s.targets_skipped]
     if order_tabs:
-        ordered = order_targets({s.port: s.targets for s in results if s.alive})
-        for status in results:
+        ordered = order_targets({s.port: s.targets for s in inspected})
+        for status in inspected:
             status.tab_order = status.port in ordered or len(status.targets) <= 1
             if len(status.targets) == 1:
                 # A lone tab needs no lookup: it is the first tab of the only window.
                 status.targets[0].window, status.targets[0].position = 1, 1
     if visibility:
         check_visibility({
-            s.port: s.targets for s in results
-            if s.alive and (s.placement or {}).get("kind") != "headless"
+            s.port: s.targets for s in inspected
+            if (s.placement or {}).get("kind") != "headless"
         })
     return results
 
@@ -368,6 +380,8 @@ def format_status_text(statuses: list[InstanceStatus]) -> str:
             header += f"  {owner_label(status)}"
         lines.append(header)
 
+        if status.targets_skipped:
+            lines.append("  (tab details skipped: all-instance status only connects to verified browsers you own)")
         if status.alive and len(status.targets) > 1 and not status.tab_order:
             lines.append("  (tab order unavailable: tabs are numbered by target id, not position)")
         if status.alive and status.targets:
@@ -443,6 +457,7 @@ def format_status_json(statuses: list[InstanceStatus]) -> str:
                 "yours": status.yours,
             },
             "tab_order": status.tab_order,
+            "targets_skipped": status.targets_skipped,
             "targets": [
                 {
                     "id": t.short_id,
@@ -457,7 +472,8 @@ def format_status_json(statuses: list[InstanceStatus]) -> str:
                 for t in status.targets
             ],
             # Windows in which no tab is visible (see hidden_windows): real
-            # input to them waits 5 s per event. Empty when all is well.
+            # input to them waits 5 s per event. See targets_skipped for
+            # entries whose tabs were deliberately left alone.
             "hidden_windows": hidden_windows(status),
             "warnings": visibility_warnings(status),
         }
