@@ -35,6 +35,12 @@ class PageTarget:
     # in that window (1 = leftmost). None when the order could not be read.
     window: int | None = None
     position: int | None = None
+    # document.visibilityState ("visible" or "hidden"), read only when asked
+    # (see check_visibility); None when not read or it did not answer.
+    visibility: str | None = None
+    # Chrome's id for the tab's window (Browser.getWindowForTarget), read with
+    # the visibility; tells windows apart when tab order is unavailable.
+    window_id: int | None = None
 
 
 @dataclass
@@ -137,11 +143,105 @@ def order_targets(targets_by_port: dict[int, list[PageTarget]]) -> set[int]:
     return ordered
 
 
+def check_visibility(targets_by_port: dict[int, list[PageTarget]]) -> None:
+    """Read each tab's document.visibilityState into ``target.visibility``.
+
+    A hidden page gets no frames: every trusted Input.dispatchMouseEvent on it
+    waits out Chrome's 5 s input timeout, rAF stops and timers slow to 1/s.
+    A background tab is hidden in any Chrome (bring it to front before real
+    input); a window whose every tab is hidden is covered or minimized.
+    All browsers are read at once, each tab with a short time limit.
+    """
+    import asyncio
+
+    from .cdp_client import CDPClient, get_ws_url
+
+    async def tab(cdp, target: PageTarget) -> None:
+        try:
+            session = (await asyncio.wait_for(cdp.send(
+                method="Target.attachToTarget",
+                params={"targetId": target.target_id, "flatten": True},
+            ), timeout=2.0))["sessionId"]
+        except Exception:
+            return
+        try:
+            window = await asyncio.wait_for(cdp.send(
+                method="Browser.getWindowForTarget",
+                params={"targetId": target.target_id},
+            ), timeout=2.0)
+            target.window_id = window.get("windowId")
+        except Exception:
+            pass
+        try:
+            result = await asyncio.wait_for(cdp.send(
+                method="Runtime.evaluate",
+                params={"expression": "document.visibilityState", "returnByValue": True},
+                session_id=session,
+            ), timeout=2.0)
+            value = result.get("result", {}).get("value")
+            if value in ("visible", "hidden"):
+                target.visibility = value
+        except Exception:
+            pass  # a discarded or frozen tab does not answer
+        finally:
+            try:
+                await asyncio.wait_for(cdp.send(
+                    method="Target.detachFromTarget", params={"sessionId": session},
+                ), timeout=2.0)
+            except Exception:
+                pass
+
+    async def one(port: int, targets: list[PageTarget]) -> None:
+        try:
+            async with CDPClient(ws_url=get_ws_url(port=port, target_type="browser")) as cdp:
+                await asyncio.gather(*(tab(cdp, t) for t in targets))
+        except Exception:
+            return
+
+    async def run() -> None:
+        await asyncio.wait_for(
+            asyncio.gather(*(one(p, t) for p, t in targets_by_port.items() if t)),
+            timeout=8.0,
+        )
+
+    try:
+        asyncio.run(run())
+    except Exception:
+        pass
+
+
+def hidden_windows(status: "InstanceStatus") -> list[int | None]:
+    """The windows of a headed browser in which no tab is visible.
+
+    A window with one visible tab is fine (its other tabs are background tabs).
+    Windows are told apart by Chrome's window id when every tab has one, else
+    by tab order (``target.window``); with neither the whole browser counts as one window.
+    A window is reported only when every one of its tabs answered and all are
+    hidden: a tab that did not answer might be the one in front. Returned as
+    ``target.window`` numbers (None when tab order is unavailable).
+    """
+    if not status.alive or (status.placement or {}).get("kind") == "headless":
+        return []
+    # Window ids only when every tab has one: a mix would split one window.
+    by_id = all(t.window_id is not None for t in status.targets)
+    windows: dict[object, list[PageTarget]] = {}
+    for target in status.targets:
+        key = target.window_id if by_id else target.window
+        windows.setdefault(key, []).append(target)
+    hidden = []
+    for tabs in windows.values():
+        if all(t.visibility == "hidden" for t in tabs):
+            label = tabs[0].window
+            if label not in hidden:
+                hidden.append(label)
+    return hidden
+
 def get_instance_status(
     *,
     instance_name: str | None = None,
     registry_path: str | None = None,
     order_tabs: bool = False,
+    visibility: bool = False,
 ) -> list[InstanceStatus]:
     """Get status for all instances, one named instance, or a matched set.
 
@@ -198,6 +298,11 @@ def get_instance_status(
             if len(status.targets) == 1:
                 # A lone tab needs no lookup: it is the first tab of the only window.
                 status.targets[0].window, status.targets[0].position = 1, 1
+    if visibility:
+        check_visibility({
+            s.port: s.targets for s in results
+            if s.alive and (s.placement or {}).get("kind") != "headless"
+        })
     return results
 
 
@@ -272,7 +377,11 @@ def format_status_text(statuses: list[InstanceStatus]) -> str:
                     lines.append("  --- window")
                     previous_window = target.window
                 line = f'  [{target.index}] {target.short_id}  {target.url}  "{target.title}"'
+                if target.visibility == "hidden":
+                    line += "  (hidden)"
                 lines.append(line)
+            for warning in visibility_warnings(status):
+                lines.append(f"  ! {warning}")
 
         lines.append("")
 
@@ -289,6 +398,34 @@ def format_status_text(statuses: list[InstanceStatus]) -> str:
         lines.append("Stop them with: chrome-agent stop --orphans")
 
     return "\n".join(lines)
+
+
+def visibility_warnings(status: InstanceStatus) -> list[str]:
+    """Plain warnings about hidden pages, for the status text."""
+    hidden = hidden_windows(status)
+    if not hidden:
+        return []
+    if None in hidden:  # windows not numbered (tab order unavailable)
+        several = len({t.window_id for t in status.targets}) > 1
+        which = "a window has no visible tab" if several else "no tab is visible"
+    elif len({t.window for t in status.targets}) > 1:
+        which = "window " + ", ".join(str(w) for w in hidden) + ": no tab is visible"
+    else:
+        which = "no tab is visible"
+    text = (
+        f"HIDDEN -- {which}, so real input waits 5 s per event and page timers "
+        f"slow to once a second."
+    )
+    placement = status.placement or {}
+    if placement.get("kind") == "virtual" and placement.get("occlusion_fix") is False:
+        text += (
+            " It was launched without --disable-backgrounding-occluded-windows, "
+            "so another browser on its virtual display covers it; stop it and "
+            "launch it again (save and restore keep its sign-ins) to get the fix."
+        )
+    else:
+        text += " Its window is covered or minimized; send Page.bringToFront to a tab."
+    return [text]
 
 
 def format_status_json(statuses: list[InstanceStatus]) -> str:
@@ -315,9 +452,14 @@ def format_status_json(statuses: list[InstanceStatus]) -> str:
                     "title": t.title,
                     "window": t.window,
                     "position": t.position,
+                    "visibility": t.visibility,
                 }
                 for t in status.targets
             ],
+            # Windows in which no tab is visible (see hidden_windows): real
+            # input to them waits 5 s per event. Empty when all is well.
+            "hidden_windows": hidden_windows(status),
+            "warnings": visibility_warnings(status),
         }
         data.append(entry)
     return json.dumps(data, indent=2)

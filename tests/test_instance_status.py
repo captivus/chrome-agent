@@ -338,3 +338,53 @@ def test_single_tab_is_window_1_position_1_without_a_lookup(tmp_path, monkeypatc
     status = get_instance_status(registry_path=reg_path, order_tabs=True)[0]
     assert status.tab_order
     assert (status.targets[0].window, status.targets[0].position) == (1, 1)
+
+
+def test_hidden_windows_counts_a_window_only_when_no_tab_is_visible():
+    from chrome_agent.instance_status import (
+        InstanceStatus, PageTarget, format_status_text, hidden_windows, visibility_warnings,
+    )
+
+    def tab(tid, window, vis):
+        return PageTarget(target_id=tid, short_id=tid[:8], index=0, url="about:blank",
+                          title="", window=window, position=1, visibility=vis)
+
+    virtual = {"kind": "virtual", "display": ":100", "server": "Xvfb", "occlusion_fix": True}
+    status = InstanceStatus(name="b-01", port=9222, alive=True, placement=virtual, targets=[
+        tab("A" * 32, 1, "visible"), tab("B" * 32, 1, "hidden"),   # a background tab: fine
+        tab("C" * 32, 2, "hidden"), tab("D" * 32, 2, "hidden"),    # window 2: covered
+    ])
+    assert hidden_windows(status) == [2]
+    (warning,) = visibility_warnings(status)
+    assert warning.startswith("HIDDEN -- window 2: no tab is visible") and "bringToFront" in warning
+    text = format_status_text([status])
+    assert "(hidden)" in text and "! HIDDEN" in text
+
+    status.targets = [tab("A" * 32, 1, "visible")]
+    assert hidden_windows(status) == [] and visibility_warnings(status) == []
+    status.targets = [tab("A" * 32, 1, None)]  # not read: say nothing
+    assert hidden_windows(status) == []
+    status.placement = {"kind": "headless"}
+    status.targets = [tab("A" * 32, 1, "hidden")]
+    assert hidden_windows(status) == []
+
+    # A tab that did not answer might be the one in front: no claim.
+    status.placement = {"kind": "virtual", "display": ":100", "server": "Xvfb", "occlusion_fix": False}
+    status.targets = [tab("A" * 32, 1, "hidden"), tab("B" * 32, 1, None)]
+    assert hidden_windows(status) == [] and visibility_warnings(status) == []
+
+    # Without tab order, Chrome's window ids still tell windows apart.
+    a, b = tab("A" * 32, None, "visible"), tab("B" * 32, None, "hidden")
+    a.window_id, b.window_id = 1, 2
+    status.targets = [a, b]
+    assert hidden_windows(status) == [None]
+    (warning,) = visibility_warnings(status)
+    assert warning.startswith("HIDDEN -- a window has no visible tab")
+    b.window_id = 1  # same window: b is a background tab
+    assert hidden_windows(status) == []
+
+    # A window id missing for one tab: fall back to tab order, not split a window.
+    a, b = tab("A" * 32, 1, "visible"), tab("B" * 32, 1, "hidden")
+    b.window_id = 42
+    status.targets = [a, b]
+    assert hidden_windows(status) == []

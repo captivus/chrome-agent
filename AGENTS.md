@@ -55,6 +55,8 @@ chrome-agent mysite-01 Runtime.evaluate '{"expression":"document.querySelector(\
 
 **A browser on the virtual display has no window focus** (`document.hasFocus()` is false), so `Input.dispatchKeyEvent` keys go nowhere: the field stays empty and a button that waits for input stays disabled, with no error. Before typing with real keys, send `Page.bringToFront` and `Emulation.setFocusEmulationEnabled '{"enabled":true}'` (in the same connection that types), then check `document.hasFocus()`. Found 2026-11-29 on a sign-in code page; do not fall back to submitting the form by script, which a site may reject.
 
+**Real input goes to a visible page only.** On a hidden page (`document.visibilityState` is `"hidden"`: a background tab, or a window that is covered or minimized) every `Input.dispatchMouseEvent` waits for a frame that never comes and returns after 5 s, and page timers slow to once a second. A step that takes 8 s on a visible page has taken 100 s on a hidden one. A background tab is hidden in any Chrome: send `Page.bringToFront` to the tab before clicking or typing in it. A browser on the virtual display stays visible however many other browsers cover it (chrome-agent launches it with `--disable-backgrounding-occluded-windows`, since 2026-11-30). `chrome-agent status` marks a hidden tab `(hidden)` and warns `HIDDEN` when no tab in a window is visible. A browser launched before the fix shows the warning when covered; stop it and launch again (save and restore keep its sign-ins).
+
 Typing: `Input.insertText '{"text":"..."}'`, `Input.dispatchKeyEvent` (`keyDown`/`keyUp`). React-controlled inputs need the native setter so React sees the change:
 
 ```bash

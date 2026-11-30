@@ -114,6 +114,7 @@ def test_virtual_launch_is_off_the_desktop_reused_and_removed(tmp_path, display_
         for info in (first, second):
             assert placements[info.port] == {
                 "kind": "virtual", "display": display, "server": "Xvfb", "managed": True,
+                "occlusion_fix": True,
             }
 
         _expire_claim(display)

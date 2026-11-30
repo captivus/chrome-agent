@@ -107,6 +107,20 @@ def _platform_candidates() -> list[str]:
     return []
 
 
+# Chrome flags every headed browser off the user's screen gets (see
+# launch_browser). Background-tab throttling is left as ordinary Chrome has
+# it: a hidden tab is brought to front before real input, as a person would.
+OFFSCREEN_ARGS = ("--disable-backgrounding-occluded-windows",)
+
+
+def offscreen_display(display: str | None) -> bool:
+    """Whether ``display`` is a virtual X server (an Xvfb), off the user's screen."""
+    if not display or not sys.platform.startswith("linux"):
+        return False
+    from .desktop import virtual_display_server
+    return virtual_display_server(display) is not None
+
+
 async def launch_browser(
     port_override: int | None = None,
     fingerprint: str | None = None,
@@ -264,6 +278,17 @@ async def launch_browser(
             # launch record: a move back to the desktop must not inherit it.
             env.pop("WAYLAND_DISPLAY", None)
             args.append("--ozone-platform=x11")
+        if not headless and offscreen_display(env.get("DISPLAY")):
+            # Every agent browser on a shared virtual display opens at the same
+            # place, and on an X server with no compositor Chrome takes a fully
+            # covered window as hidden: rAF stops, timers drop to 1/s, and each
+            # trusted Input.dispatchMouseEvent waits out Chrome's 5 s input
+            # timeout. Measured 2026-11-30: a covered page's mouseMoved took
+            # 5.0 s, and 0.01 s with this flag. A composited desktop never
+            # reports a covered window as hidden, so this is how an ordinary
+            # desktop Chrome on Linux already behaves. Not recorded in the
+            # launch record: a move to the desktop must not inherit it.
+            args.extend(a for a in OFFSCREEN_ARGS if a not in args)
 
         # Phase 4: Launch subprocess
         process = subprocess.Popen(

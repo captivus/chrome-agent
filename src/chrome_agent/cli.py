@@ -478,7 +478,7 @@ def _run_status(args: list[str]) -> None:
     instance_name = args[0] if args else None
 
     try:
-        statuses = get_instance_status(instance_name=instance_name, order_tabs=True)
+        statuses = get_instance_status(instance_name=instance_name, order_tabs=True, visibility=True)
     except InstanceNotFoundError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)

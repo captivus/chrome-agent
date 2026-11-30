@@ -275,6 +275,9 @@ def browser_placements(ports: list[int]) -> dict[int, dict]:
             placements[port] = {
                 "kind": "virtual", "display": display,
                 "server": os.path.basename(server[0]),
+                # Without it a covered window on the virtual display goes
+                # hidden (see launcher.OFFSCREEN_ARGS); older launches lack it.
+                "occlusion_fix": "--disable-backgrounding-occluded-windows" in tokens,
             }
             if is_managed(_display_key(display)):
                 placements[port]["managed"] = True
