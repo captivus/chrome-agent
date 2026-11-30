@@ -53,6 +53,8 @@ chrome-agent mysite-01 Input.dispatchMouseEvent '{"type":"mouseReleased","x":400
 chrome-agent mysite-01 Runtime.evaluate '{"expression":"document.querySelector(\"#result\").textContent","returnByValue":true}'
 ```
 
+**A browser on the virtual display has no window focus** (`document.hasFocus()` is false), so `Input.dispatchKeyEvent` keys go nowhere: the field stays empty and a button that waits for input stays disabled, with no error. Before typing with real keys, send `Page.bringToFront` and `Emulation.setFocusEmulationEnabled '{"enabled":true}'` (in the same connection that types), then check `document.hasFocus()`. Found 2026-11-29 on a sign-in code page; do not fall back to submitting the form by script, which a site may reject.
+
 Typing: `Input.insertText '{"text":"..."}'`, `Input.dispatchKeyEvent` (`keyDown`/`keyUp`). React-controlled inputs need the native setter so React sees the change:
 
 ```bash
