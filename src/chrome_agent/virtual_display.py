@@ -154,9 +154,9 @@ def _keeper_pids(display: str) -> list[int]:
     return pids
 
 
-def _spawn_keeper(display: str) -> None:
-    subprocess.Popen(
-        [sys.executable, "-m", "chrome_agent.virtual_display", display],
+def _spawn_keeper(display: str, start: bool = False) -> subprocess.Popen:
+    return subprocess.Popen(
+        [sys.executable, "-m", "chrome_agent.virtual_display", display, *(["--start"] if start else [])],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL, start_new_session=True,
     )
@@ -173,65 +173,33 @@ def _number_free(n: int) -> bool:
 
 
 def _start(n: int) -> dict | None:
-    """Start an Xvfb on :n and wait for it. Returns its record, or None if
-    it did not come up (the number was taken in the meantime)."""
-    from .desktop import display_running
+    """Have a keeper start an Xvfb on :n and wait for it to answer. Returns its
+    record, or None if it did not come up (the number was taken meanwhile).
 
+    The keeper (detached, a session of its own) starts the server, records it
+    as pending, marks it ready once it answers, and stops it once nothing uses
+    it: a launcher that dies at any point (Ctrl-C, its process group killed)
+    leaves nothing that no one will stop. Review of f2ba3c4."""
     display = f":{n}"
-    argv = [shutil.which("Xvfb") or "Xvfb", display, "-screen", "0", SCREEN, "-nolisten", "tcp"]
-    log = open(os.path.join(_state_dir(), f"{n}.log"), "w")
-    try:
-        process = subprocess.Popen(
-            argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-            start_new_session=True,
-        )
-    finally:
-        log.close()
-    record = {
-        "display": display, "pid": process.pid,
-        "start": process_start_time(pid=process.pid), "argv": argv,
-        "started": time.time(),
-    }
-    # Recorded, claimed and kept from the moment it starts, not once it answers: a launcher that dies while the server
-    # is starting (Ctrl-C, its process group killed) leaves a display its keeper stops once nothing uses it, instead of
-    # a detached Xvfb nothing knows about.
-    _write_record(display, record)
     claim(display)
-    _spawn_keeper(display)
-    deadline = time.monotonic() + START_TIMEOUT
-    try:
-        while time.monotonic() < deadline:
-            if process.poll() is not None:
-                break
-            if display_running(display):
-                return record
-            time.sleep(0.05)
-        else:
-            process.kill()
-    except BaseException:
-        process.kill()
-        _forget_if(display, record)
-        raise
-    _forget_if(display, record)
+    keeper = _spawn_keeper(display, start=True)
+    deadline = time.monotonic() + START_TIMEOUT + 2
+    while time.monotonic() < deadline:
+        record = _read_record(display)
+        if record and record.get("keeper") == keeper.pid and record.get("ready") and _server_alive(record):
+            return record
+        if keeper.poll() is not None:
+            return None
+        time.sleep(0.05)
     return None
 
 
 def _write_record(display: str, record: dict) -> None:
+    _state_dir()
     tmp = _record_path(display) + f".{os.getpid()}.tmp"
     with open(tmp, "w") as f:
         json.dump(record, f)
     os.replace(tmp, _record_path(display))
-
-
-def _forget_if(display: str, record: dict) -> None:
-    """Drop DISPLAY's record if it is still this server's (another launch may have recorded the number since)."""
-    now = _read_record(display)
-    if now and now.get("pid") == record["pid"] and now.get("start") == record["start"]:
-        for path in (_record_path(display), _claim_path(display)):  # its log stays: the error names it
-            try:
-                os.remove(path)
-            except OSError:
-                pass
 
 
 def acquire_display() -> str:
@@ -249,6 +217,8 @@ def acquire_display() -> str:
     with open(os.path.join(_state_dir(), ".lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         for display in sorted(managed_displays(), key=lambda d: int(_number(d))):
+            if not managed_displays()[display].get("ready", True):
+                continue  # still starting, or its launch died meanwhile: its keeper sees to it; never handed out unanswered
             claim(display)
             if not _keeper_pids(display):
                 _spawn_keeper(display)
@@ -316,19 +286,84 @@ def stop_display(display: str) -> bool:
         while _server_alive(record) and time.monotonic() < deadline:
             time.sleep(0.1)
         if _server_alive(record):
-            os.kill(record["pid"], signal.SIGKILL)
+            try:
+                os.kill(record["pid"], signal.SIGKILL)
+            except ProcessLookupError:
+                pass
     _forget(display)
     return True
 
 
-def keep(display: str) -> None:
+def _own(record: dict | None, mine: dict) -> bool:
+    return bool(record) and record.get("pid") == mine["pid"] and record.get("start") == mine["start"]
+
+
+def _drop(display: str, mine: dict, log: bool) -> None:
+    """Remove DISPLAY's record and claim (and its log if LOG), under the lock, only while the record is MINE's: a
+    keeper never touches a later server's files (review of f2ba3c4)."""
+    with open(os.path.join(_state_dir(), ".lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not _own(_read_record(display), mine) and _read_record(display) is not None:
+            return
+        for path in (_record_path(display), _claim_path(display),
+                     *([os.path.join(STATE_DIR, f"{_number(display)}.log")] if log else [])):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+
+def start_and_keep(display: str) -> None:
+    """The keeper of a new display: start its Xvfb, record it (pending, then ready once it answers), keep it."""
+    from .desktop import display_running
+
+    argv = [shutil.which("Xvfb") or "Xvfb", display, "-screen", "0", SCREEN, "-nolisten", "tcp"]
+    log = open(os.path.join(_state_dir(), f"{_number(display)}.log"), "w")
+    try:
+        process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+    finally:
+        log.close()
+    mine = {"display": display, "pid": process.pid, "start": process_start_time(pid=process.pid), "argv": argv,
+            "started": time.time(), "keeper": os.getpid(), "ready": False}
+    _write_record(display, mine)
+    deadline = time.monotonic() + START_TIMEOUT
+    while time.monotonic() < deadline and process.poll() is None:
+        if display_running(display):
+            _write_record(display, dict(mine, ready=True))
+            break
+        time.sleep(0.05)
+    else:
+        if process.poll() is None:
+            process.kill()
+        process.wait()
+        _drop(display, mine, log=False)  # its log stays: the launch's error names it
+        return
+    keep(display, mine)
+    if process.poll() is None:
+        process.wait(timeout=10)
+
+
+def keep(display: str, mine: dict | None = None) -> None:
     """The keeper loop: stop the display once nothing has used it for two
-    checks in a row, and no launch has claimed it recently."""
+    checks in a row, and no launch has claimed it recently. Bound to one
+    server (MINE, or the one recorded when it starts): it never stops or
+    forgets a server that took the number later."""
+    if mine is None:
+        mine = _read_record(display)
+        if not mine:
+            return
     idle_checks = 0
     while True:
         record = _read_record(display)
-        if not record or not _server_alive(record):
-            _forget(display)
+        if not _own(record, mine):
+            if record is None and _server_alive(mine):  # its record is gone but it runs: it is ours, so it is stopped
+                try:
+                    os.kill(mine["pid"], signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+            return
+        if not _server_alive(record):
+            _drop(display, mine, log=True)
             return
         busy = _claimed_recently(display) or display_users(
             display, exclude={os.getpid(), record["pid"]}
@@ -337,8 +372,8 @@ def keep(display: str) -> None:
         if idle_checks >= 2:
             with open(os.path.join(_state_dir(), ".lock"), "w") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
-                # Re-check under the lock: a launch may have just claimed it.
-                if not _claimed_recently(display):
+                # Re-check under the lock: a launch may have just claimed it, or another server taken the number.
+                if not _claimed_recently(display) and _own(_read_record(display), mine):
                     stop_display(display)
                     return
             idle_checks = 0
@@ -372,11 +407,14 @@ def rearm_keepers() -> list[str]:
 
 def main() -> None:
     """Entry point: ``python -m chrome_agent.virtual_display :N``."""
-    if len(sys.argv) != 2:
-        print("usage: python -m chrome_agent.virtual_display :N", file=sys.stderr)
+    if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] != "--start"):
+        print("usage: python -m chrome_agent.virtual_display :N [--start]", file=sys.stderr)
         sys.exit(2)
     try:
-        keep(sys.argv[1])
+        if len(sys.argv) == 3:
+            start_and_keep(sys.argv[1])
+        else:
+            keep(sys.argv[1])
     except KeyboardInterrupt:
         pass
 
