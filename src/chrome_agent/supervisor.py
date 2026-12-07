@@ -484,10 +484,11 @@ def spawn_supervisor(
         argv.append(user_data_dir or "")
     if owner:
         argv.append(json.dumps(owner, separators=(",", ":")))
-    return subprocess.Popen(
+    return subprocess.Popen(  # its own session, as the browser it watches (launcher.py)
         argv,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        start_new_session=True,
     )
 
 

@@ -291,11 +291,16 @@ async def launch_browser(
             args.extend(a for a in OFFSCREEN_ARGS if a not in args)
 
         # Phase 4: Launch subprocess
+        # A session of its own: the browser outlives the command that launched it. Codex ends a command by killing
+        # its process group, sandboxed or not (measured 2026-12-07: Chrome was gone the moment `launch` returned, as
+        # it was when the launch's process group was killed by hand). Ownership, not the process group, decides when
+        # an agent's browser stops.
         process = subprocess.Popen(
             args,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
             env=env,
+            start_new_session=True,
         )
         # Capture the process's start-time identity token immediately, while the
         # PID is guaranteed to still be this process (wrapper installs can exit
