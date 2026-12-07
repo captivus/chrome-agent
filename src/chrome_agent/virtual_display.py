@@ -192,15 +192,46 @@ def _start(n: int) -> dict | None:
         "start": process_start_time(pid=process.pid), "argv": argv,
         "started": time.time(),
     }
+    # Recorded, claimed and kept from the moment it starts, not once it answers: a launcher that dies while the server
+    # is starting (Ctrl-C, its process group killed) leaves a display its keeper stops once nothing uses it, instead of
+    # a detached Xvfb nothing knows about.
+    _write_record(display, record)
+    claim(display)
+    _spawn_keeper(display)
     deadline = time.monotonic() + START_TIMEOUT
-    while time.monotonic() < deadline:
-        if process.poll() is not None:
-            return None
-        if display_running(display):
-            return record
-        time.sleep(0.05)
-    process.kill()
+    try:
+        while time.monotonic() < deadline:
+            if process.poll() is not None:
+                break
+            if display_running(display):
+                return record
+            time.sleep(0.05)
+        else:
+            process.kill()
+    except BaseException:
+        process.kill()
+        _forget_if(display, record)
+        raise
+    _forget_if(display, record)
     return None
+
+
+def _write_record(display: str, record: dict) -> None:
+    tmp = _record_path(display) + f".{os.getpid()}.tmp"
+    with open(tmp, "w") as f:
+        json.dump(record, f)
+    os.replace(tmp, _record_path(display))
+
+
+def _forget_if(display: str, record: dict) -> None:
+    """Drop DISPLAY's record if it is still this server's (another launch may have recorded the number since)."""
+    now = _read_record(display)
+    if now and now.get("pid") == record["pid"] and now.get("start") == record["start"]:
+        for path in (_record_path(display), _claim_path(display)):  # its log stays: the error names it
+            try:
+                os.remove(path)
+            except OSError:
+                pass
 
 
 def acquire_display() -> str:
@@ -229,10 +260,7 @@ def acquire_display() -> str:
             if record is None:
                 continue
             display = record["display"]
-            with open(_record_path(display), "w") as f:
-                json.dump(record, f)
             claim(display)
-            _spawn_keeper(display)
             return display
     raise VirtualDisplayError(
         f"could not start Xvfb on any display :{FIRST_DISPLAY}-:{LAST_DISPLAY} "

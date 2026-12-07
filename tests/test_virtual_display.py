@@ -454,3 +454,38 @@ def test_restore_display_default_follows_the_caller(monkeypatch):
     assert cli._restore_display() is None  # where it was saved
     monkeypatch.setenv("CHROME_AGENT_DISPLAY", "virtual")
     assert cli._restore_display() == "virtual"
+
+
+ACQUIRE_AND_HANG = """
+import sys, chrome_agent.desktop as desktop, chrome_agent.virtual_display as vd
+vd.STATE_DIR = sys.argv[1]
+desktop.display_running = lambda display: False  # the server never seems to answer: the launch waits in _start
+vd.FIRST_DISPLAY = vd.LAST_DISPLAY = int(sys.argv[2])
+vd.acquire_display()
+"""
+
+
+def test_a_launcher_killed_while_xvfb_starts_leaves_a_display_its_keeper_removes(display_dir):
+    """Before: the record and the keeper came only once the server answered, so a launcher killed in between (its
+    group killed, as Codex ends a command) left a detached Xvfb that nothing recorded or would ever stop."""
+    number = next(n for n in range(150, 170) if vd._number_free(n))
+    display = f":{number}"
+    child = subprocess.Popen([sys.executable, "-c", ACQUIRE_AND_HANG, str(display_dir), str(number)],
+                             start_new_session=True, env=dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path)))
+    try:
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and not (os.path.exists(vd._record_path(display)) and display_running(display)):
+            time.sleep(0.05)
+        assert os.path.exists(vd._record_path(display)) and display_running(display)
+        os.killpg(child.pid, signal.SIGKILL)
+        child.wait(timeout=10)
+    finally:
+        if child.poll() is None:
+            os.killpg(child.pid, signal.SIGKILL)
+            child.wait(timeout=10)
+    assert vd.is_managed(display) and vd._keeper_pids(display)  # recorded, with its keeper, after the launcher died
+    _expire_claim(display)
+    deadline = time.monotonic() + vd.CHECK_INTERVAL * 6
+    while display_running(display) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    assert not display_running(display)
