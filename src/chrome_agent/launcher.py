@@ -136,6 +136,8 @@ async def launch_browser(
     env_overrides: dict[str, str] | None = None,
     display: str | None = None,
     owner: dict | None = None,
+    audio: str = "silent",
+    mic: str = "silent",
 ) -> InstanceInfo:
     """Launch Chrome with CDP enabled and register as a named instance.
 
@@ -160,6 +162,11 @@ async def launch_browser(
     for an agent, desktop for the user's terminal -- is the CLI's job.)
     ``owner`` is the record of the agent session the browser belongs to (see
     owner.py); the supervisor stops the browser once that session has ended.
+    ``audio`` "silent" (the default) sends the browser's sound to a silent
+    sink, "speakers" to the user's default output; ``mic`` "silent" (the
+    default) gives it a silent microphone, "real" the user's default input
+    (see audio.py). Neither is recorded for a restore: a restored or moved
+    browser is silent unless its restore asks otherwise.
 
     Returns InstanceInfo with name, port, pid, browser_version, user_data_dir.
 
@@ -248,16 +255,24 @@ async def launch_browser(
         if extra_args:
             args.extend(extra_args)
 
-        # Apply fingerprint via Chrome command-line flags (persistent)
+        # Apply fingerprint via Chrome command-line flags (persistent). Every
+        # switch chrome-agent adds from here on goes right after the executable
+        # (insert_chrome_args), never relative to what the caller passed: a
+        # caller's `--` (or ' -- ', which Chrome trims) ends Chrome's switches.
+        from .audio import insert_chrome_args
         env = os.environ.copy()
         env.update(env_overrides or {})
         fp_profile = None
+        fp_args = []
         if fingerprint is not None:
             from .fingerprint import load_fingerprint
             fp_profile = load_fingerprint(path=fingerprint)
-            args.append(f"--user-agent={fp_profile.user_agent}")
-            args.append(f"--window-size={fp_profile.viewport['width']},{fp_profile.viewport['height']}")
-            args.append(f"--lang={fp_profile.locale}")
+            fp_args = [
+                f"--user-agent={fp_profile.user_agent}",
+                f"--window-size={fp_profile.viewport['width']},{fp_profile.viewport['height']}",
+                f"--lang={fp_profile.locale}",
+            ]
+            insert_chrome_args(args, fp_args)
             env["TZ"] = fp_profile.timezone
 
         # What a saved session needs to relaunch this browser the same way: the
@@ -267,7 +282,9 @@ async def launch_browser(
         draw_border = window_border and fp_profile is None
         launch_record = {
             "headless": headless,
-            "chrome_args": [a for a in args[6:] if a != "--headless=new"],
+            # Fingerprint flags first: a restore passes these back as its
+            # extra args, and nothing after a caller's `--` reaches Chrome.
+            "chrome_args": fp_args + list(extra_args or []),
             "env": {"TZ": env["TZ"]} if fp_profile is not None else dict(env_overrides or {}),
             "window_border": draw_border,
         }
@@ -278,7 +295,7 @@ async def launch_browser(
             # -- the user's screen -- whatever DISPLAY says. Not recorded in the
             # launch record: a move back to the desktop must not inherit it.
             env.pop("WAYLAND_DISPLAY", None)
-            args.append("--ozone-platform=x11")
+            insert_chrome_args(args, ["--ozone-platform=x11"])
         if not headless and offscreen_display(env.get("DISPLAY")):
             # Every agent browser on a shared virtual display opens at the same
             # place, and on an X server with no compositor Chrome takes a fully
@@ -289,7 +306,16 @@ async def launch_browser(
             # reports a covered window as hidden, so this is how an ordinary
             # desktop Chrome on Linux already behaves. Not recorded in the
             # launch record: a move to the desktop must not inherit it.
-            args.extend(a for a in OFFSCREEN_ARGS if a not in args)
+            insert_chrome_args(args, OFFSCREEN_ARGS)
+
+        # Sound (see audio.py): chosen per launch and not recorded in the launch
+        # record, so a restore or move is silent unless it opts in again. Its
+        # switches go in last, so they come first after the executable. The
+        # null sink (--mic real only) is checked with the environment Chrome
+        # will have (env_overrides applied): pactl and Chrome talk to the same
+        # server. Under the launch lock, so concurrent launches create it once.
+        from .audio import apply_plan, plan_audio
+        apply_plan(plan_audio(audio=audio, mic=mic, env=env), env, args)
 
         # Phase 4: Launch subprocess
         # A session of its own: the browser outlives the command that launched it. Codex ends a command by killing

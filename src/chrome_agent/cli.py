@@ -13,6 +13,8 @@ import json
 import os
 import sys
 
+from .audio import AUDIO_CHOICES, MIC_CHOICES, describe as describe_audio
+
 
 # Operational commands -- checked first during routing
 OPERATIONAL_COMMANDS = {
@@ -258,6 +260,7 @@ def _print_static_usage() -> None:
     print("Usage: chrome-agent <command> [args...]\n")
     print("Operational commands:")
     print("  launch [--display virtual|desktop] [--keep] [--headless] [--port PORT]")
+    print("         [--audio silent|speakers] [--mic silent|real]")
     print("         [--fingerprint PATH] [--no-window-border] [-- CHROME_ARGS]       Launch Chrome")
     print("  status [<instance>]                                    List instances: display, owner, tabs")
     print("  status --unregistered                                  List chrome-agent browsers missing from the registry")
@@ -274,6 +277,7 @@ def _print_static_usage() -> None:
     print("  restore [<name[@stamp]>...] [--all] [--any-port]       Bring saved sessions back")
     print("  restore <name[@stamp]> --as NEW                        Bring one back under a new name")
     print("  restore ... [--display virtual|desktop] [--keep]       From an agent: virtual display, owned (as launch)")
+    print("  restore ... [--audio speakers] [--mic real]            Sound as for launch (silent by default)")
     print("  snapshots [list|show|rm|export-key|import-key]         Manage saved snapshots")
     print("  guide [--path]                                         Print this tool's agent guide")
     print("  completions <zsh|instances|methods|events> [<instance>]  Shell completion and its data")
@@ -300,6 +304,10 @@ def _print_static_usage() -> None:
     print("  display chrome-agent manages, and is stopped when that session ends. From your own")
     print("  terminal it goes on your desktop and runs until stopped. --display and --keep override;")
     print("  CHROME_AGENT_DISPLAY=virtual|desktop sets the default.")
+    print()
+    print("Sound: every browser starts with Chrome's audio output and input disabled (fake streams),")
+    print("  wherever it is displayed. --audio speakers lets the user hear it; --mic real gives it")
+    print("  the user's microphone (output then goes to a silent null sink). Only when the user asks.")
     print()
     print("Examples:")
     print("  chrome-agent launch --headless")
@@ -356,6 +364,13 @@ def _restore_display() -> str | None:
     return None
 
 
+def _parse_choice(args: list[str], i: int, choices: tuple[str, ...]) -> str:
+    if i + 1 >= len(args) or args[i + 1] not in choices:
+        print(f"Error: {args[i]} takes {' or '.join(choices)}", file=sys.stderr)
+        sys.exit(1)
+    return args[i + 1]
+
+
 def _parse_display(args: list[str], i: int) -> str:
     if i + 1 >= len(args) or args[i + 1] not in DISPLAY_CHOICES:
         print("Error: --display takes virtual or desktop", file=sys.stderr)
@@ -374,6 +389,7 @@ async def _run_launch(args: list[str]) -> None:
     window_border = True
     display = None
     keep = False
+    audio = mic = "silent"
     extra_args = []
     i = 0
     while i < len(args):
@@ -387,6 +403,12 @@ async def _run_launch(args: list[str]) -> None:
         elif args[i] == "--keep":
             keep = True
             i += 1
+        elif args[i] == "--audio":
+            audio = _parse_choice(args, i, AUDIO_CHOICES)
+            i += 2
+        elif args[i] == "--mic":
+            mic = _parse_choice(args, i, MIC_CHOICES)
+            i += 2
         elif args[i] == "--fingerprint" and i + 1 < len(args):
             fingerprint_path = args[i + 1]
             i += 2
@@ -419,6 +441,8 @@ async def _run_launch(args: list[str]) -> None:
             window_border=window_border,
             display=display,
             owner=owner,
+            audio=audio,
+            mic=mic,
         )
     except (BrowserNotFoundError, RuntimeError, TimeoutError) as exc:  # incl. VirtualDisplayError
         print(f"Error: {exc}", file=sys.stderr)
@@ -436,6 +460,7 @@ async def _run_launch(args: list[str]) -> None:
         print(f"  PID:     {result.pid}")
         print(f"  Version: {result.browser_version}")
         print(f"  Display: {where}")
+        print(f"  Audio:   {describe_audio(audio, mic)}")
         print(f"  Owner:   {describe(owner) + ' (stopped when it exits)' if owner else 'none -- runs until stopped'}")
     else:
         print(json.dumps({
@@ -449,6 +474,7 @@ async def _run_launch(args: list[str]) -> None:
             "owner": None if owner is None else {
                 k: v for k, v in owner.items() if k in ("kind", "pid", "session")
             },
+            "audio": {"output": audio, "mic": mic},
         }))
 
 
@@ -1023,6 +1049,7 @@ def _run_restore(args: list[str]) -> None:
     reattach = True
     desktop_mode = None
     display = None
+    audio = mic = "silent"
     new_name = None
     refs = []
     i = 0
@@ -1045,6 +1072,12 @@ def _run_restore(args: list[str]) -> None:
             i += 1
         elif arg == "--keep":
             keep = True
+        elif arg == "--audio":
+            audio = _parse_choice(args, i, AUDIO_CHOICES)
+            i += 1
+        elif arg == "--mic":
+            mic = _parse_choice(args, i, MIC_CHOICES)
+            i += 1
         elif arg == "--desktop" and i + 1 < len(args) and args[i + 1] in ("saved", "terminal"):
             desktop_mode = args[i + 1]
             i += 1
@@ -1124,7 +1157,7 @@ def _run_restore(args: list[str]) -> None:
             report = restore_version(
                 version, any_port=any_port, desktop_mode=desktop_mode, reattach=reattach,
                 replace_profile=replace_profile, start_display=start_display,
-                instance_name=new_name, display=display, owner=owner,
+                instance_name=new_name, display=display, owner=owner, audio=audio, mic=mic,
             )
         except (SnapshotError, SnapshotKeyError, RuntimeError, TimeoutError, ConnectionError) as exc:
             print(f"Error: {exc}", file=sys.stderr)

@@ -250,6 +250,7 @@ Two more edges: a **literal** name is never globbed, so `stop mysite-01` cannot 
 chrome-agent launch                       # auto port + name (from cwd); isolated profile under /tmp/chrome-agent; from an agent: on a virtual display, owned by your session
 chrome-agent launch --display desktop     # on the user's screen -- only when they need to see it (e.g. to sign in themselves)
 chrome-agent launch --keep                # not tied to your session: runs until stopped
+chrome-agent launch --audio speakers      # let the user hear it (silent by default); --mic real for their microphone
 chrome-agent launch --headless            # no window (no border, no desktop pinning); UA says "HeadlessChrome" -- see Gotchas
 chrome-agent launch --fingerprint p.json  # spoof UA/viewport/lang/TZ via launch flags (also suppresses the marker)
 chrome-agent launch -- --some-chrome-flag # everything after -- passes through to Chrome
@@ -282,6 +283,18 @@ chrome-agent move mysite-01 --to virtual          # ... and off it again when th
 **Your browser belongs to your session — launched or restored.** It records your agent session as its **owner**, and is stopped automatically within seconds once that session ends — so a forgotten browser no longer runs for days. (A sub-agent inside your session shares your session's process, so its browsers last until the session ends, not until the sub-agent returns.) `status` shows each browser's owner: `(yours)` marks the ones your session launched, `kept` one with no owner (the user's own, or one deliberately kept), and `ORPHAN` one whose owner exited without it being stopped; `chrome-agent stop --orphans` stops those.
 
 **Still stop what you launched when you are done — the session can last days.** `chrome-agent stop <instance>` (or `chrome-agent stop '<glob>'` to take a whole related set down at once), then **verify with `chrome-agent status`** that the instances you started are gone — the stop's return is not the verification; the status read is. If dead instances or stale session dirs linger, `chrome-agent cleanup`. Keep an instance alive past your session only deliberately — e.g. a login the user wants for later work, or a session the user asked you to bring back for them — with `launch --keep`, `restore --keep` or `chrome-agent keep <instance>`, and say so; never by omission. A restored browser that is stopped with your session loses only what changed since the snapshot (the snapshot itself is untouched); `save` it first if that matters and the user wants it saved. Never stop, keep or move an instance you did not launch or restore unless asked. `cleanup --unregistered` stops browsers that are not yours (every chrome-agent browser missing from the registry, whoever launched it, including a test run's that keeps its own registry file): run it only when the user asks; `status` notes when there are any.
+
+### Sound: silent by default
+
+**Your browser never plays on the user's speakers or listens to their microphone unless they ask.** Every browser chrome-agent launches or restores — virtual display, `--display desktop` or headless alike — is started with Chrome's own `--disable-audio-output --disable-audio-input`: Chrome uses fake audio streams and opens no device, with or without an audio server. The page's audio path still runs: media plays and fires its events, Web Audio renders, so playback tests keep working; `getUserMedia({audio: true})` finds no microphone (NotFoundError). Opt in only when the user asks:
+
+```bash
+chrome-agent launch --audio speakers     # the user hears it (their default output)
+chrome-agent launch --mic real           # the page gets the user's microphone; output goes to a silent null sink (agents_null)
+chrome-agent restore mysite-01 --audio speakers   # restore takes the same options; a move is silent again
+```
+
+`--audio speakers` alone keeps the microphone closed. `--mic real` alone sends the output to a null sink, `agents_null`, created as needed on PulseAudio/PipeWire; if that sink can't be had, the launch is refused with a message rather than opening the speakers (relaunch with `--audio speakers` too only if the user wants to hear it). Both together give ordinary audio. Don't route a browser's sound yourself: never `pactl move-sink-input` a Chrome stream (WirePlumber saves that as a rule for *every* Chrome on the machine, the user's own included), and don't change the default sink, source or volumes. A browser started before this was in place keeps its old routing until it is restarted.
 
 Headed launches are marked (colored border + `🤖 <instance>` title prefix) so a human can tell an agent-driven window from their own; `--no-window-border` disables it. Closing a headed window **auto-retires** its instance from the registry in real time (a transient CDP drop does not); `status` is real-time truth (port-based liveness). On Linux/X11 a window on the user's screen is pinned to the launching terminal's desktop (needs `xdotool`).
 

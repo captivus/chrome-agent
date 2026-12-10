@@ -251,3 +251,46 @@ async def test_cleanup_preserves_active_dirs(tmp_path):
     finally:
         os.kill(result.pid, signal.SIGTERM)
         await asyncio.sleep(0.5)
+
+
+# ---------------------------------------------------------------------------
+# Sound: silent by default, switches right after the executable
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_default_launch_is_silent_whatever_follows(tmp_path, monkeypatch):
+    """A real launch with a caller's ' -- ' (which Chrome trims to its argument
+    terminator): the audio switches come right after the executable, so Chrome
+    reads them, and no inherited libpulse routing reaches it. (Chrome rewrites
+    its own /proc cmdline and environ, so what Popen was given is checked.)"""
+    import subprocess as sp
+    from chrome_agent import launcher
+    seen = {}
+    real_popen = sp.Popen
+
+    def recording_popen(args, **kwargs):
+        if not seen:
+            seen["args"], seen["env"] = list(args), dict(kwargs.get("env") or {})
+        return real_popen(args, **kwargs)
+
+    monkeypatch.setattr(launcher.subprocess, "Popen", recording_popen)
+    monkeypatch.setenv("PULSE_SINK", "somewhere")
+    monkeypatch.setenv("PULSE_PROP_OVERRIDE", "node.dont-reconnect=false")
+    reg_path = str(tmp_path / "registry.json")
+    result = await launch_browser(
+        port_override=LAUNCH_PORT + 2,
+        headless=True,
+        pin_to_desktop=False,
+        registry_path=reg_path,
+        extra_args=[" -- ", "about:blank"],
+    )
+    try:
+        argv = seen["args"]
+        assert argv[1:3] == ["--disable-audio-output", "--disable-audio-input"]
+        assert argv.index(" -- ") > 2
+        assert "PULSE_SINK" not in seen["env"] and "PULSE_PROP_OVERRIDE" not in seen["env"]
+        assert check_cdp_port(port=LAUNCH_PORT + 2).listening
+    finally:
+        os.kill(result.pid, signal.SIGTERM)
+        await asyncio.sleep(0.5)

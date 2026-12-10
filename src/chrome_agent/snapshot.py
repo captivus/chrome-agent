@@ -1179,8 +1179,12 @@ def restore_version(
     key: bytes | None = None,
     display: str | None = None,
     owner: dict | None = None,
+    audio: str = "silent",
+    mic: str = "silent",
 ) -> dict:
     """Bring a saved version back as a running instance. Returns a report.
+
+    ``audio`` and ``mic`` are as for launch_browser: silent unless asked.
 
     ``instance_name`` restores it under a new name (``restore --as``); the
     snapshot itself is unchanged, and the next save files it under the new name.
@@ -1285,6 +1289,8 @@ def restore_version(
         env_overrides=launch.get("env") or None,
         display=target,
         owner=owner,
+        audio=audio,
+        mic=mic,
     ))
     on_virtual = bool(virtual) or (target == "virtual" and not headless)
 

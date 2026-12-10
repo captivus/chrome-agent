@@ -108,6 +108,8 @@ _chrome-agent() {
         '--headless[Run with no window]' \
         '--display[Put the window on a managed virtual display or your desktop]:display:(virtual desktop)' \
         '--keep[Do not tie the browser to the agent session; it runs until stopped]' \
+        '--audio[Where its sound goes (silent by default)]:audio:(silent speakers)' \
+        '--mic[Its microphone (silent by default)]:mic:(silent real)' \
         '--fingerprint[Spoof UA, viewport, language and timezone from a profile]:profile:_files -g "*.json"' \
         '--no-window-border[Suppress the agent window marker]' \
         '*:chrome flag (after --):' && ret=0
@@ -173,6 +175,8 @@ _chrome-agent() {
         '--start-display[Start the virtual X display (Xvfb) a snapshot ran on, if it is not running]' \
         '--display[Restore onto a managed virtual display or your desktop]:display:(virtual desktop)' \
         '--keep[Do not tie the restored browser to the agent session; it runs until stopped]' \
+        '--audio[Where its sound goes (silent by default)]:audio:(silent speakers)' \
+        '--mic[Its microphone (silent by default)]:mic:(silent real)' \
         '--desktop[Place windows on their saved desktops or this terminal'"'"'s]:mode:(saved terminal)' \
         '(--all)--as[Restore one snapshot under this new instance name]:name:' \
         '*:snapshot:_chrome_agent_snapshots' && ret=0
