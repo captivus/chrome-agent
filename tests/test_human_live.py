@@ -354,3 +354,49 @@ def test_cli_one_shot_and_human_on_quiet_instance(quiet, env, monkeypatch, capsy
     rec = run(report(quiet.port))
     assert rec["value"].endswith("via cli")
     assert all(e["trusted"] for e in rec["log"])
+
+
+async def _in_target(port: int, target_id: str, method: str, params: dict | None = None) -> dict:
+    async with CDPClient(ws_url=get_ws_url(port=port, target_type="browser")) as cdp:
+        session = (await cdp.send(method="Target.attachToTarget",
+                                  params={"targetId": target_id, "flatten": True}))["sessionId"]
+        try:
+            return await cdp.send(method=method, params=params, session_id=session)
+        finally:
+            await cdp.send(method="Target.detachFromTarget", params={"sessionId": session})
+
+
+def test_concurrent_pastes_on_one_display_each_paste_their_own_text(quiet, env):
+    """Two sessions pasting at once on the same X display: each page gets its own text."""
+    async def windows():
+        async with CDPClient(ws_url=get_ws_url(port=quiet.port, target_type="browser")) as cdp:
+            ids = []
+            for _ in range(2):
+                ids.append((await cdp.send(method="Target.createTarget",
+                                           params={"url": PAGE_URL, "newWindow": True}))["targetId"])
+            return ids
+    ids = run(windows())
+    try:
+        time.sleep(1.5)
+
+        async def act():
+            sessions = [h(quiet, env, target_id=t, seed=20 + n) for n, t in enumerate(ids)]
+            for s in sessions:
+                await s.__aenter__()
+            try:
+                for s in sessions:
+                    await s.click((40, 40, 320, 90))
+                await asyncio.gather(sessions[0].paste("First text"), sessions[1].paste("Second text"))
+            finally:
+                for s in sessions:
+                    await s.__aexit__(None, None, None)
+        run(act())
+        for target, text in zip(ids, ("First text", "Second text")):
+            rec = json.loads(run(_in_target(quiet.port, target, "Runtime.evaluate",
+                                            {"expression": "window.__report()", "returnByValue": True}))
+                             ["result"]["value"])
+            assert [e["clip"] for e in rec["log"] if e["type"] == "paste"] == [text]
+            assert rec["value"] == text
+    finally:
+        for t in ids:
+            stop(instance_name=quiet.name, target_id=t, registry_path=env["registry"])

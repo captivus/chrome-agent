@@ -479,6 +479,16 @@ class HumanSession:
         display = self._display()
         env = {**os.environ, "DISPLAY": display}
         env.pop("WAYLAND_DISPLAY", None)
+        # One clipboard per X display: a second paste on the same display
+        # between our setting it and our Ctrl+V would paste its text here.
+        # Held from setting the clipboard to clearing it.
+        lock = await asyncio.to_thread(_lock_display_clipboard, display)
+        try:
+            await self._paste_holding_clipboard(text, env)
+        finally:
+            os.close(lock)  # releases the flock
+
+    async def _paste_holding_clipboard(self, text: str, env: dict) -> None:
         try:
             owner = subprocess.Popen(["xclip", "-quiet", "-selection", "clipboard"],
                                      stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
@@ -606,6 +616,24 @@ class HumanSession:
     async def read(self, what="read") -> float:
         """Pause as long as reading ``what`` (a kind or a character count) takes."""
         return await self.pause(motion.reading_pause(what, self.rng))
+
+
+PASTE_LOCK_DIR = "/tmp/chrome-agent"
+
+
+def _lock_display_clipboard(display: str) -> int:
+    """Take the exclusive lock on ``display``'s clipboard (blocks); returns the fd to close."""
+    import fcntl
+
+    os.makedirs(PASTE_LOCK_DIR, exist_ok=True)
+    name = re.sub(r"[^A-Za-z0-9.]", "_", display)
+    fd = os.open(os.path.join(PASTE_LOCK_DIR, f"clipboard-{name}.lock"), os.O_RDWR | os.O_CREAT, 0o664)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
 
 
 def _ax_value(v):
