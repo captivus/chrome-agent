@@ -49,7 +49,7 @@ class CDPClient:
         )
         self._connected = True
         self._recv_task = asyncio.create_task(self._recv_loop())
-        logger.info("Connected to %s", self._ws_url)
+        logger.info("Connected to CDP")
 
     async def send(
         self,
@@ -118,7 +118,7 @@ class CDPClient:
                 await self._recv_task
             except Exception:
                 pass
-        logger.info("Disconnected from %s", self._ws_url)
+        logger.info("Disconnected from CDP")
 
     async def __aenter__(self) -> "CDPClient":
         await self.connect()
