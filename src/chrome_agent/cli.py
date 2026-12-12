@@ -1388,19 +1388,6 @@ async def _run_cdp_one_shot(
         port = live[0].port
         quiet_name = live[0].name if live[0].quiet_page else None
 
-    # A --quiet-page instance: refuse what a page could notice, before any
-    # connection is made (quiet.py).
-    if quiet_name is not None:
-        from .attach import _uses_numbers
-        from .quiet import QuietPageRefusal, check, tab_number_refusal
-        try:
-            check(method, quiet_name)
-            if target_spec is not None and _uses_numbers(target_spec, target_by):
-                raise QuietPageRefusal(tab_number_refusal(quiet_name))
-        except QuietPageRefusal as exc:
-            print(f"Error: {exc}", file=sys.stderr)
-            sys.exit(1)
-
     # Parse params
     params = None
     if params_str is not None:
@@ -1411,6 +1398,19 @@ async def _run_cdp_one_shot(
             sys.exit(1)
         if not isinstance(params, dict):
             print("Error: parameters must be a JSON object", file=sys.stderr)
+            sys.exit(1)
+
+    # A --quiet-page instance: refuse what a page could notice, before any
+    # connection is made (quiet.py).
+    if quiet_name is not None:
+        from .attach import _uses_numbers
+        from .quiet import QuietPageRefusal, check, tab_number_refusal
+        try:
+            check(method, quiet_name, params)
+            if target_spec is not None and _uses_numbers(target_spec, target_by):
+                raise QuietPageRefusal(tab_number_refusal(quiet_name))
+        except QuietPageRefusal as exc:
+            print(f"Error: {exc}", file=sys.stderr)
             sys.exit(1)
 
     # Connect to browser-level WebSocket

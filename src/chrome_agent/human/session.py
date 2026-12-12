@@ -229,7 +229,7 @@ class HumanSession:
         """
         if self.info.quiet_page:
             from ..quiet import check
-            check(method, self.instance)
+            check(method, self.instance, params)
         return await self._send(method, params)
 
     async def _ensure_page(self) -> None:
@@ -571,6 +571,9 @@ class HumanSession:
 
     async def navigate_typed(self, url: str, *, timeout: float = 30.0) -> None:
         """Open ``url`` as if typed in the address bar (transitionType "typed"); wait for load."""
+        if self.info.quiet_page:
+            from ..quiet import check
+            check("Page.navigate", self.instance, {"url": url})
         await self._ensure_page()
         loaded: asyncio.Future = asyncio.get_running_loop().create_future()
 

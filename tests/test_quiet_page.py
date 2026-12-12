@@ -206,3 +206,51 @@ def test_status_text_marks_quiet_page():
     ])
     text = format_status_text([status])
     assert "quiet-page" in text and "--target-id" in text
+
+
+# -- javascript: URLs run script in the page -------------------------------------------
+
+JS_URLS = [
+    "javascript:alert(1)", "JavaScript:void(0)", "  javascript:1", "\x01\x1fjavascript:1",
+    "java\tscript:1", "jav\nascript:1", "java\r\nscript:1", "JAVASCRIPT:1 ",
+]
+OK_URLS = ["https://example.test/", "about:blank", "data:text/html,hi", "file:///tmp/x.html",
+           "blob:https://example.test/1234", "https://example.test/?q=javascript:1", "/relative"]
+
+
+@pytest.mark.parametrize("url", JS_URLS)
+@pytest.mark.parametrize("method", ["Page.navigate", "Target.createTarget"])
+def test_javascript_urls_are_refused(method, url):
+    assert refusal(method, {"url": url})
+    with pytest.raises(QuietPageRefusal, match="javascript:"):
+        check(method, "inst", {"url": url})
+
+
+@pytest.mark.parametrize("url", OK_URLS)
+def test_other_urls_are_allowed(url):
+    assert refusal("Page.navigate", {"url": url}) is None
+    assert refusal("Target.createTarget", {"url": url}) is None
+
+
+def test_one_shot_refuses_javascript_navigation(fake_registry, monkeypatch, capsys):
+    connected = []
+    monkeypatch.setattr("chrome_agent.cdp_client.get_ws_url", lambda *a, **k: connected.append(1) or "ws://x")
+    assert _main(monkeypatch, "q-01", "Page.navigate", '{"url":" JavaScript:document.title=1"}') == 1
+    assert "javascript:" in capsys.readouterr().err and connected == []
+
+
+def test_human_session_send_and_navigate_refuse_javascript():
+    from chrome_agent.human.session import HumanSession
+    from chrome_agent.registry import InstanceInfo
+
+    h = HumanSession("q-01")
+    h.info = InstanceInfo(name="q-01", port=1, pid=1, browser_version="x", quiet_page=True)
+
+    async def no_send(*a, **k):
+        raise AssertionError("sent to the browser")
+    h._send = no_send
+    for coro in (h.send("Page.navigate", {"url": "javascript:1"}),
+                 h.send("Target.createTarget", {"url": "java\tscript:1"}),
+                 h.navigate_typed("JAVASCRIPT:alert(1)")):
+        with pytest.raises(QuietPageRefusal):
+            asyncio.run(coro)
