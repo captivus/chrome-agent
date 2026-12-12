@@ -1466,6 +1466,16 @@ async def _run_cdp_one_shot(
         sys.exit(1)
 
 
+def _looks_like_method(arg: str) -> bool:
+    """Whether an argument reads as a CDP Domain.method (PascalCase domain, one dot)."""
+    return (
+        "." in arg
+        and arg.count(".") == 1
+        and arg.split(".")[0].isidentifier()
+        and arg.split(".")[0][:1].isupper()
+    )
+
+
 def main() -> None:
     """CLI entry point."""
     # Phase 0: Extract the target-selection flags before routing
@@ -1483,8 +1493,16 @@ def main() -> None:
     command = args[0]
     rest = args[1:]
 
+    # `human` came after instances could already be named "human": for such
+    # an instance, `chrome-agent human Domain.method` stays a one-shot to it,
+    # as it was before the subcommand existed.
+    shadowed_instance = False
+    if command == "human" and rest and _looks_like_method(rest[0]):
+        from .registry import enumerate_instances
+        shadowed_instance = any(i.name == "human" for i in enumerate_instances(probe_ports=False))
+
     # Route operational commands first
-    if command in OPERATIONAL_COMMANDS:
+    if command in OPERATIONAL_COMMANDS and not shadowed_instance:
         if command == "launch":
             asyncio.run(_run_launch(args=rest))
         elif command == "status":
@@ -1529,12 +1547,7 @@ def main() -> None:
 
     known_instances = {i.name for i in enumerate_instances()}
     is_known_instance = command in known_instances or is_pattern(command)
-    looks_like_method = (
-        "." in command
-        and command.count(".") == 1
-        and command.split(".")[0].isidentifier()
-        and command.split(".")[0][:1].isupper()
-    )
+    looks_like_method = _looks_like_method(command)
 
     if not is_known_instance and looks_like_method:
         method = command

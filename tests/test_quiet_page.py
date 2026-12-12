@@ -254,3 +254,42 @@ def test_human_session_send_and_navigate_refuse_javascript():
                  h.navigate_typed("JAVASCRIPT:alert(1)")):
         with pytest.raises(QuietPageRefusal):
             asyncio.run(coro)
+
+
+# -- an instance named "human" keeps working ------------------------------------------
+
+@pytest.fixture
+def routes(tmp_path, monkeypatch):
+    """A registry with an instance named "human"; records where main() routes."""
+    reg = tmp_path / "registry.json"
+    base = {"port": 1, "pid": 999999999, "browser_version": "x", "user_data_dir": str(tmp_path / "p")}
+    _write_registry(reg, human=dict(base), **{"site-01": dict(base)})
+    monkeypatch.setattr(registry, "REGISTRY_PATH", str(reg))
+    seen = []
+
+    async def one_shot(**kw):
+        seen.append(("one-shot", kw["instance_name"], kw["method"]))
+    monkeypatch.setattr(cli, "_run_cdp_one_shot", one_shot)
+    monkeypatch.setattr("chrome_agent.human.cli.run_human",
+                        lambda args, target_spec, target_by: seen.append(("human", *args)))
+    return seen
+
+
+def test_instance_named_human_takes_a_one_shot(routes, monkeypatch):
+    assert _main(monkeypatch, "human", "Page.getLayoutMetrics") == 0
+    assert _main(monkeypatch, "human", "Runtime.evaluate", '{"expression":"1"}') == 0
+    assert routes == [("one-shot", "human", "Page.getLayoutMetrics"), ("one-shot", "human", "Runtime.evaluate")]
+
+
+def test_human_subcommand_still_routes(routes, monkeypatch):
+    assert _main(monkeypatch, "human", "site-01", "move", "10", "10") == 0
+    assert _main(monkeypatch, "human", "human", "click", "1", "2") == 0
+    assert routes == [("human", "site-01", "move", "10", "10"), ("human", "human", "click", "1", "2")]
+
+
+def test_without_an_instance_named_human_it_is_the_subcommand(fake_registry, monkeypatch):
+    seen = []
+    monkeypatch.setattr("chrome_agent.human.cli.run_human",
+                        lambda args, target_spec, target_by: seen.append(args))
+    assert _main(monkeypatch, "human", "q-01", "key", "Enter") == 0
+    assert seen == [["q-01", "key", "Enter"]]
