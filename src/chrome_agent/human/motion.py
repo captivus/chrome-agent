@@ -165,7 +165,9 @@ def pointer_path(
 
     side = rng.choice((-1.0, 1.0))
     bow_frac = side * rng.uniform(0.02, 0.10)
-    tremor = rng.uniform(0.2, 0.6)
+    # Tremor shows on a sweep, not on a nudge of a few pixels: a tiny move is
+    # a short smooth glide, so the tremor scales down with the distance.
+    tremor = rng.uniform(0.2, 0.6) * min(1.0, dist / 60.0)
 
     if dist > 300 and rng.random() < 0.35:
         # Overshoot by 2-8% (a little off-line too), then a short correction.
@@ -500,49 +502,113 @@ def reading_pause(what, rng: random.Random) -> float:
     return lo * (hi / lo) ** rng.random()
 
 
+class DriftState:
+    """What a resting hand carries from one pause to the next.
+
+    ``heading`` is the way the last drift went (radians); ``rest_point`` is
+    where the last aimed move or scroll left the pointer; ``rest_left`` is
+    how much of the current rest spell is still to run (None: start a new
+    one). A session keeps one of these so successive pauses continue the same
+    slow slide around the same spot instead of each starting afresh.
+    """
+
+    def __init__(self, heading: float, rest_point: Point) -> None:
+        self.heading = heading
+        self.rest_point = (float(rest_point[0]), float(rest_point[1]))
+        self.rest_left: float | None = None
+
+    def rest_at(self, point: Point) -> None:
+        """An aimed move, click or scroll: the hand now rests here."""
+        self.rest_point = (float(point[0]), float(point[1]))
+        self.rest_left = None
+
+
+# A resting hand stays near where it was put: drifts bend back toward the
+# rest point (aiming SKIRT degrees to one side of it), more the further out,
+# and never end beyond DRIFT_REACH px from it.
+DRIFT_REACH = 45.0
+SKIRT = 45  # degrees
+
+
+def _angle_diff(a: float, b: float) -> float:
+    """The signed turn from b to a, in (-pi, pi]."""
+    return (a - b + math.pi) % (2 * math.pi) - math.pi
+
+
 def idle_drift(
     pos: Point,
     seconds: float,
     rng: random.Random,
     *,
     viewport: tuple[float, float] | None = None,
+    state: DriftState | None = None,
 ) -> list[PathStep]:
     """The pointer while a person looks at the screen: mostly at rest.
 
     Rest spells of 2-9 s with no movement at all; about one spell in three
     ends in a drift. A drift is small (3-15 px), or now and then (about one
-    in eight) a lazy repositioning of 30-120 px, and heads near the way the
+    in eight) a lazy repositioning of 20-45 px, and heads near the way the
     last one went (within +-50 degrees), so drifts read as a slow slide
-    rather than a jitter. A pause shorter than a rest spell has no drift.
-    The steps' total time never exceeds ``seconds``; the caller waits out
-    the rest.
+    rather than a jitter. The hand stays near its rest point: the heading
+    bends back toward it in proportion to the square of the distance out,
+    and no drift ends beyond DRIFT_REACH px from it.
+
+    With ``state`` (a DriftState) the heading, the rest point and the spell
+    in progress carry over from the previous call and are updated; without
+    one, this call starts afresh with ``pos`` as the rest point. A pause
+    shorter than what is left of a rest spell has no drift. The steps' total
+    time never exceeds ``seconds``; the caller waits out the rest.
     """
+    if state is None:
+        state = DriftState(rng.uniform(0, 2 * math.pi), pos)
     out: list[PathStep] = []
     cur = (float(pos[0]), float(pos[1]))
     used = 0.0      # time accounted for, including rests not yet in ``out``
     carried = 0.0   # rest time not yet attached to a step
-    heading = rng.uniform(0, 2 * math.pi)
     while True:
-        rest = rng.uniform(2.0, 9.0)
+        rest = state.rest_left if state.rest_left is not None else rng.uniform(2.0, 9.0)
         if used + rest > seconds:
+            state.rest_left = used + rest - seconds
             return out
+        state.rest_left = None
         used += rest
         carried += rest
         if rng.random() >= 1 / 3:
             continue  # this spell ends without moving
-        heading += math.radians(rng.uniform(-50, 50))
+        heading = state.heading + math.radians(rng.uniform(-50, 50))
+        ax, ay = state.rest_point
+        away = math.hypot(cur[0] - ax, cur[1] - ay)
+        if away > 0.5:
+            # Bend toward the rest point, more the further out: a turn of
+            # the hand (at most 90 degrees a drift), so the slide curves round.
+            home = math.atan2(ay - cur[1], ax - cur[0])
+            # Aim to pass beside the rest point rather than straight at it, on
+            # the side the hand is already turning to: the slide curves round
+            # in a loop instead of bouncing back and forth.
+            side = 1.0 if _angle_diff(heading, home) >= 0 else -1.0
+            home += side * math.radians(SKIRT)
+            pull = min(1.0, away / DRIFT_REACH) ** 2
+            heading += max(-math.pi / 2, min(math.pi / 2, pull * _angle_diff(home, heading)))
+        state.heading = heading
         long = rng.random() < 1 / 8
-        dist = rng.uniform(30, 120) if long else rng.uniform(3, 15)
-        dest = _clamp((round(cur[0] + dist * math.cos(heading)),
-                       round(cur[1] + dist * math.sin(heading))), viewport)
+        dist = rng.uniform(20, 45) if long else rng.uniform(3, 15)
+        ux, uy = math.cos(heading), math.sin(heading)
+        # Go no further than DRIFT_REACH from the rest point along this heading.
+        px, py = cur[0] - ax, cur[1] - ay
+        along = px * ux + py * uy
+        room = -along + math.sqrt(max(0.0, along * along - (px * px + py * py) + DRIFT_REACH ** 2))
+        dist = min(dist, max(0.0, room))
+        dest = _clamp((round(cur[0] + dist * ux), round(cur[1] + dist * uy)), viewport)
         if math.hypot(dest[0] - cur[0], dest[1] - cur[1]) < 1:
-            heading += math.pi  # at an edge: turn back next time
+            if dist >= 1:
+                state.heading = heading + math.pi  # at a viewport edge: turn back
             continue
         path = pointer_path(cur, dest, target_w=80.0 if long else 40.0, rng=rng, viewport=viewport)
         # A drift is lazier than an aimed move.
         path = [(x, y, dt * 1.6) for x, y, dt in path]
         span = sum(p[2] for p in path)
         if used + span > seconds:
+            state.rest_left = 0.0  # the hand moves as the next pause begins
             return out
         x, y, dt = path[0]
         path[0] = (x, y, dt + carried)

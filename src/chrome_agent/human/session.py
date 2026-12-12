@@ -60,8 +60,26 @@ def load_pointer(instance: str, user_data_dir: str, registry_path: str | None = 
         return None
 
 
+def load_drift(instance: str, user_data_dir: str, registry_path: str | None = None):
+    """The resting hand (a motion.DriftState) the last session left, if any.
+
+    It lets ``chrome-agent human read`` run as separate commands continue one
+    slow slide around one rest point, as reads within a session do.
+    """
+    try:
+        with open(_pointer_state_path(registry_path)) as f:
+            entry = json.load(f).get(instance)
+        if entry.get("user_data_dir") != user_data_dir:
+            return None
+        drift = entry["drift"]
+        return motion.DriftState(float(drift["heading"]),
+                                 (float(drift["rest"][0]), float(drift["rest"][1])))
+    except (OSError, ValueError, AttributeError, KeyError, TypeError, IndexError):
+        return None
+
+
 def save_pointer(instance: str, user_data_dir: str, pos: tuple[float, float],
-                 registry_path: str | None = None) -> None:
+                 registry_path: str | None = None, drift=None) -> None:
     path = _pointer_state_path(registry_path)
     try:
         with open(path) as f:
@@ -71,6 +89,8 @@ def save_pointer(instance: str, user_data_dir: str, pos: tuple[float, float],
     except (OSError, ValueError):
         data = {}
     data[instance] = {"x": pos[0], "y": pos[1], "user_data_dir": user_data_dir, "at": time.time()}
+    if drift is not None:
+        data[instance]["drift"] = {"heading": drift.heading, "rest": list(drift.rest_point)}
     os.makedirs(os.path.dirname(path), exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=POINTER_STATE_FILE + ".", suffix=".tmp", dir=os.path.dirname(path))
     try:
@@ -135,6 +155,9 @@ class HumanSession:
         self.session_id: str | None = None
         self.page_target: str | None = None
         self.pos: tuple[float, float] | None = None
+        # The resting hand: drift heading, rest point and rest spell carried
+        # from one pause to the next (set up at the first pause).
+        self._drift: motion.DriftState | None = None
         self._record_file = None
         self._page_enabled = False
         self._held: set[str] = set()  # modifier keys currently down
@@ -160,6 +183,8 @@ class HumanSession:
                 await self._send("Page.bringToFront")
                 await self._send("Emulation.setFocusEmulationEnabled", {"enabled": True})
             self.pos = load_pointer(self.instance, self.info.user_data_dir, self.registry_path)
+            if self.pos is not None:
+                self._drift = load_drift(self.instance, self.info.user_data_dir, self.registry_path)
             if self.pos is None:
                 w, h = await self._viewport_size()
                 # Where a hand resting on a mouse usually leaves the pointer:
@@ -178,7 +203,8 @@ class HumanSession:
             for key in list(self._held):
                 await self._key_event("keyUp", named_key(key))
             if self.pos is not None and self.info is not None:
-                save_pointer(self.instance, self.info.user_data_dir, self.pos, self.registry_path)
+                save_pointer(self.instance, self.info.user_data_dir, self.pos, self.registry_path,
+                             drift=self._drift)
             if self.session_id:
                 try:
                     await self._browser_send("Target.detachFromTarget", {"sessionId": self.session_id})
@@ -353,7 +379,13 @@ class HumanSession:
         vw, vh = await self._viewport_size()
         steps = motion.pointer_path(self.pos, (x, y), target_w=target_w, rng=self.rng, viewport=(vw, vh))
         await self._follow(steps)
+        self._rest_here()
         return len(steps)
+
+    def _rest_here(self) -> None:
+        """An aimed move, click or scroll: idle drift now stays near here."""
+        if self._drift is not None:
+            self._drift.rest_at(self.pos)
 
     async def click(self, target, *, button: str = "left") -> tuple[float, float]:
         """Move to the target, rest, press, hold, release. Returns the point clicked.
@@ -391,6 +423,7 @@ class HumanSession:
             await self._wait_schedule(start, offset)
             x, y = self.pos
             await self._mouse("mouseWheel", x, y, deltaX=0, deltaY=delta)
+        self._rest_here()
         return len(ticks)
 
     # -- keyboard -----------------------------------------------------------
@@ -609,7 +642,10 @@ class HumanSession:
         loop = asyncio.get_running_loop()
         start = loop.time()
         vw, vh = await self._viewport_size()
-        await self._follow(motion.idle_drift(self.pos, seconds, self.rng, viewport=(vw, vh)))
+        if self._drift is None:
+            self._drift = motion.DriftState(self.rng.uniform(0, 2 * math.pi), self.pos)
+        await self._follow(motion.idle_drift(self.pos, seconds, self.rng, viewport=(vw, vh),
+                                             state=self._drift))
         await self._wait_schedule(start, seconds)
         return seconds
 
