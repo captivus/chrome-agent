@@ -63,6 +63,33 @@ Typing: `Input.insertText '{"text":"..."}'`, `Input.dispatchKeyEvent` (`keyDown`
 chrome-agent mysite-01 Runtime.evaluate '{"expression":"(()=>{const el=document.querySelector(\"#email\");const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,\"value\").set;set.call(el,\"a@b.com\");el.dispatchEvent(new Event(\"input\",{bubbles:true}));})()"}'
 ```
 
+### Acting as a person: `human` and `--quiet-page`
+
+Some sites score *how* they are driven, not just what is done: a click with no pointer movement before it, keys 0 ms apart, text that arrives in one `insertText`, a title prefix or an injected element, `Runtime.enable` (the classic CDP detector). For those, act as a person and leave the page alone:
+
+```bash
+chrome-agent launch --quiet-page                 # nothing drawn or injected; page script refused
+chrome-agent human mysite-01 navigate https://example.com/   # as if typed in the address bar (once)
+chrome-agent human mysite-01 click 380 220 120 36     # moves there on a curved path, rests, presses, holds, releases
+chrome-agent human mysite-01 type "Hello there"       # key by key: real key/code, human rhythm, the odd typo fixed
+chrome-agent human mysite-01 paste "A long caption"   # X clipboard + Ctrl+V: a real paste event
+chrome-agent human mysite-01 choose-file 40 230 260 36 /path/photo.jpg   # real click, chooser answered
+chrome-agent human mysite-01 scroll 600 [X Y]         # wheel notches in flicks
+chrome-agent human mysite-01 key Enter [Control ...]  # one key, modifiers held around it
+chrome-agent human mysite-01 read [SECONDS|glance|scan|read|decide]   # look a while; the pointer drifts
+chrome-agent human mysite-01 screenshot /path/s.png   # also: address, viewport
+```
+
+Each `human` command is one held connection to one tab (`--url PART` or `--target-id ID`; tab numbers are not taken) and prints a JSON line. The pointer position is kept between commands (in `human-pointer.json` next to the registry), so the next move starts where the last ended. `--seed N` makes the motion reproducible; `--record FILE` appends every CDP command sent, timestamped, as JSONL; `type` takes `--wpm`, `--typo-rate` and `--newline enter|shift+enter` (TEXT `-` reads stdin). From Python: `from chrome_agent.human import HumanSession` (`async with HumanSession(name, url_part=...) as h:` then `h.click(...)`, `h.type_text(...)`, `h.paste(...)`, `h.choose_file(...)`, `h.ax_find(role=, name=, name_re=)` for controls and their boxes from the accessibility tree, `h.viewport()`, `h.screenshot()`, `h.address()`, `h.send(method, params)` for other sensing); `chrome_agent.human.motion` has the models as pure functions.
+
+**What the page can observe.** Every event is trusted (`isTrusted: true`), the same events a person's mouse and keyboard make: pointermove/mousemove along a minimum-jerk path whose duration follows Fitts' law (8-17 ms apart, sometimes overshooting a far target and correcting), mousedown/up with a ~0.1 s hold, keydown/keyup with `key`, `code` and `keyCode`, rollover between keys, a `paste` event carrying `clipboardData`, wheel events in notches, and an ordinary `change` after a file is chosen. Characters a US keyboard cannot type (emoji, accented letters, CJK) arrive as one `insertText`, as from an emoji picker or IME. Focus is emulated (`document.hasFocus()` is true), since a browser on the virtual display has no window focus. A navigation made by `navigate` is `typed`, like an address bar; prefer clicking links after that.
+
+**What it cannot.** Nothing runs in the page: no `Runtime.*`, no `scrollIntoView`, no injected script, no title prefix, border or badge, no helper extension. Reading is done from what the browser itself knows: screenshots, the accessibility tree and layout boxes (`DOM.getBoxModel`, `Accessibility.queryAXTree`), `Target.getTargetInfo` for the URL. Those leave no trace a page can see.
+
+**`--quiet-page`** implies `--no-window-border` and is recorded in the registry (`quiet_page: true`, shown by `status`; kept by `save`/`restore`). For a quiet-page instance chrome-agent refuses, with a message: every one-shot `Runtime.*` except `Runtime.getIsolateId`, every `Debugger.*`, `Page.addScriptToEvaluateOnNewDocument`, `Emulation.setUserAgentOverride` and `Emulation.setDeviceMetricsOverride` (an identity change on a signed-in session), `DOM.setFileInputFiles` outside `human choose-file`, tab selection by number (it loads the tab-order extension), and `attach` subscriptions to Runtime or Debugger events. `status` reads its tabs from `/json` only (no extension, no visibility check), and `save` marks each window's first tab active instead of asking the pages. There is no `--allow-page-script`: quiet is quiet. To inspect such a page with script, use a separate, default instance.
+
+Use `human` and `--quiet-page` for sites that judge their visitors (signed-in social accounts, anything that has flagged automation). For ordinary pages the plain Input loop above is faster and fine.
+
 ## Beyond driving the UI
 
 Often you shouldn't click through the UI at all — these compose standard CDP/JS through the one-shot or attach channel (verify the one you need against your target):
@@ -187,7 +214,8 @@ Full technique, pitfalls, and the reproducible proof: **[docs/event-driven-witho
 Output is JSON on stdout. A one-shot prints the CDP method's **raw result object**, pretty-printed (shapes differ by method — check, don't assume). `launch`/`status` print structured JSON when stdout isn't a TTY. Errors go to **stderr** and exit non-zero, and are self-describing (an unknown instance lists the available ones; a CDP protocol error prints `CDP error <code>: <message>`).
 
 ```bash
-chrome-agent launch [--display virtual|desktop] [--keep] [--port PORT] [--headless] [--fingerprint profile.json] [--no-window-border]
+chrome-agent launch [--display virtual|desktop] [--keep] [--port PORT] [--headless] [--fingerprint profile.json] [--no-window-border] [--quiet-page]
+chrome-agent human <instance> <action> [args] [--seed N] [--record FILE] [--url SUBSTRING | --target-id ID]
 chrome-agent status [<instance|glob>]
 chrome-agent attach <instance|glob> [+Event ...] [--target SPEC | --target-id ID | --target-index N | --url SUBSTRING]
 chrome-agent stop <instance|glob> [--target SPEC | --target-id ID | --target-index N | --url SUBSTRING]

@@ -25,6 +25,7 @@ _chrome_agent_commands() {
     'stop:Stop a browser, or close one of its tabs'
     'keep:Release a browser from its agent session, so it runs until stopped'
     'move:Move a browser between your screen and a virtual display'
+    'human:Act on a page as a person: real input with human motion and timing'
     'help:Query the running browser for its protocol schema'
     'cleanup:Drop dead instances and stale session directories'
     'save:Snapshot sessions (profile, tabs, cookies) to restore later'
@@ -112,6 +113,7 @@ _chrome-agent() {
         '--mic[Its microphone (silent by default)]:mic:(silent real)' \
         '--fingerprint[Spoof UA, viewport, language and timezone from a profile]:profile:_files -g "*.json"' \
         '--no-window-border[Suppress the agent window marker]' \
+        '--quiet-page[Leave pages untouched; refuse page script]' \
         '*:chrome flag (after --):' && ret=0
       ;;
     status)
@@ -125,6 +127,16 @@ _chrome-agent() {
       ;;
     keep)
       _arguments '1:instance:_chrome_agent_instances' && ret=0
+      ;;
+    human)
+      _arguments \
+        '--seed[Seed for reproducible motion]:seed:' \
+        '--record[Append every CDP command sent to a JSONL file]:file:_files' \
+        '--url[The tab whose URL contains SUBSTRING]:substring:' \
+        '--target-id[Target-id prefix]:id:' \
+        '1:instance:_chrome_agent_instances' \
+        '2:action:(move click scroll type paste choose-file key read navigate address screenshot viewport)' \
+        '*:argument:_files' && ret=0
       ;;
     move)
       _arguments \
