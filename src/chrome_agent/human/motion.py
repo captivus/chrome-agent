@@ -350,7 +350,7 @@ def _time_strokes(strokes: list[_Stroke], rng: random.Random, base: float) -> li
 
     t = 0.0               # time of the latest key-down (or insert)
     last_up = 0.0         # when the latest key went up
-    last_code = None
+    released: dict[str, float] = {}  # when each key last went up
     shift_held = False
     prev = prev2 = ""     # the last two characters typed (for timing)
     first = True
@@ -365,7 +365,6 @@ def _time_strokes(strokes: list[_Stroke], rng: random.Random, base: float) -> li
             when = start + (0.0 if first else base * rng.lognormvariate(0.0, 0.3)) + s.pre
             add(when, "insert", "", "", s.text)
             t = last_up = when
-            last_code = None
             prev2, prev = prev, s.text[-1:]
             first = False
             continue
@@ -387,12 +386,15 @@ def _time_strokes(strokes: list[_Stroke], rng: random.Random, base: float) -> li
             add(shift_down, "down", "Shift", "ShiftLeft", "")
             shift_held = True
             down = max(down, shift_down + rng.uniform(0.03, 0.06))
-        if info.code == last_code:
-            down = max(down, last_up + rng.uniform(0.02, 0.05))  # a key cannot roll over itself
+        if info.code in released and down <= released[info.code]:
+            # A key that is still down cannot be pressed again: rollover may
+            # overlap different keys, never the same one.
+            down = released[info.code] + rng.uniform(0.02, 0.05)
         hold = min(max(rng.lognormvariate(math.log(0.085), 0.25), 0.05), 0.13)
         add(down, "down", info.key, info.code, info.text)
         add(down + hold, "up", info.key, info.code, "")
-        t, last_up, last_code = down, max(last_up, down + hold), info.code
+        t, last_up = down, max(last_up, down + hold)
+        released[info.code] = down + hold
         if s.text:
             prev2, prev = prev, s.text
         first = False

@@ -342,3 +342,20 @@ def test_idle_drift_is_small_slow_and_within_time():
         assert all(abs(x - 640) < 120 and abs(y - 400) < 120 for x, y, _ in steps)
         assert all(0 <= x < 1280 and 0 <= y < 800 for x, y, _ in steps)
     assert motion.idle_drift((5, 5), 0.2, rng) == []
+
+
+ROLLOVER_TEXTS = ["aba", "abab", "the theme", "anna", "a1a!a", "Aa aA", "xyx yxy", "noon", "lol lol", "ABA"]
+
+
+@pytest.mark.parametrize("wpm", [45, 70, 100, 140])
+def test_no_key_is_pressed_while_it_is_still_down(wpm):
+    """Rollover never presses a key that is down: it is released first."""
+    for seed in range(1500):
+        for text in ROLLOVER_TEXTS:
+            held = set()
+            for a in motion.keystrokes(text, random.Random(seed), wpm=wpm, typo_rate=0.05):
+                if a.kind == "down":
+                    assert a.code not in held, (seed, text, wpm, a)
+                    held.add(a.code)
+                elif a.kind == "up":
+                    held.discard(a.code)
