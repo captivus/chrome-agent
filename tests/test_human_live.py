@@ -167,8 +167,8 @@ def test_every_event_is_trusted_and_paste_carries_clipboard_data(quiet, env):
 
 def test_choose_file_fires_change_and_refuses_when_no_chooser(quiet, env, tmp_path):
     run(load_page(quiet.port))
-    picked = tmp_path / "photo.jpg"
-    picked.write_bytes(b"\xff\xd8\xff\xe0not really a jpeg")
+    picked = tmp_path / "report.txt"
+    picked.write_text("quarterly figures\n")
 
     async def act():
         async with h(quiet, env, seed=2) as s:
@@ -179,7 +179,7 @@ def test_choose_file_fires_change_and_refuses_when_no_chooser(quiet, env, tmp_pa
     log = run(report(quiet.port))["log"]
     assert all(e["trusted"] for e in log)
     changes = [e for e in log if e["type"] == "change"]
-    assert len(changes) == 1 and changes[0]["files"] == ["photo.jpg"]
+    assert len(changes) == 1 and changes[0]["files"] == ["report.txt"]
     clicks = [e for e in log if e["type"] == "click"]
     assert len(clicks) == 2  # the click on the control, and the one that missed
 
@@ -212,24 +212,24 @@ def test_ax_find_viewport_and_address(quiet, env):
     async def act():
         async with h(quiet, env, seed=5) as s:
             vp = await s.viewport()
-            share = await s.ax_find(role="button", name="Share")
-            caption = await s.ax_find(role="textbox", name_re="^Capt")
+            save = await s.ax_find(role="button", name="Save")
+            notes = await s.ax_find(role="textbox", name_re="^Not")
             far = await s.ax_find(name="Far away")
             await s.scroll(200, at=(600, 400))
             await asyncio.sleep(0.3)
-            share_after = await s.ax_find(role="button", name="Share")
+            save_after = await s.ax_find(role="button", name="Save")
             url = await s.address()
             shot = await s.screenshot()
-            return vp, share, caption, far, share_after, url, shot
-    vp, share, caption, far, share_after, url, shot = run(act())
+            return vp, save, notes, far, save_after, url, shot
+    vp, save, notes, far, save_after, url, shot = run(act())
     assert vp["w"] > 300 and vp["h"] > 300
-    assert len(share) == 1 and share[0]["visible"]
-    box = share[0]["box"]  # the content box: inside the 120x36 button at (40, 160), padding excluded
+    assert len(save) == 1 and save[0]["visible"]
+    box = save[0]["box"]  # the content box: inside the 120x36 button at (40, 160), padding excluded
     assert 40 <= box["x"] and box["x"] + box["w"] <= 160 and 160 <= box["y"] and box["y"] + box["h"] <= 196
     assert box["w"] > 80 and box["h"] > 20
-    assert caption and caption[0]["role"] == "textbox"
+    assert notes and notes[0]["role"] == "textbox"
     assert far and far[0]["visible"] is False
-    assert abs(share_after[0]["box"]["y"] - (share[0]["box"]["y"] - 200)) < 1
+    assert abs(save_after[0]["box"]["y"] - (save[0]["box"]["y"] - 200)) < 1
     assert url == PAGE_URL
     assert shot.startswith(b"\x89PNG")
     # Sensing sent nothing to the page.
