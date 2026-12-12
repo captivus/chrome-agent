@@ -1,0 +1,58 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Human test page</title>
+<style>
+  body { margin: 0; height: 2400px; font: 14px sans-serif; }
+  #ta { position: absolute; left: 40px; top: 40px; width: 320px; height: 90px; }
+  #go { position: absolute; left: 40px; top: 160px; width: 120px; height: 36px; }
+  #file { position: absolute; left: 40px; top: 230px; width: 260px; height: 36px; }
+  #empty { position: absolute; left: 420px; top: 230px; width: 160px; height: 60px; background: #eee; }
+  #far { position: absolute; left: 40px; top: 1800px; }
+</style>
+</head>
+<body>
+<textarea id="ta" aria-label="Caption"></textarea>
+<button id="go">Share</button>
+<input id="file" type="file" aria-label="Upload">
+<div id="empty">Nothing here</div>
+<button id="far">Far away</button>
+<script>
+// A recorder the tests read back. It never generates events of its own.
+(() => {
+  const log = [];
+  const types = ["pointermove", "mousemove", "pointerdown", "pointerup", "mousedown", "mouseup",
+    "click", "dblclick", "wheel", "keydown", "keyup", "keypress", "beforeinput", "input", "paste",
+    "copy", "focusin", "focusout", "change"];
+  for (const type of types) {
+    window.addEventListener(type, (e) => {
+      log.push({
+        type: e.type, trusted: e.isTrusted, t: performance.now(),
+        x: e.clientX, y: e.clientY, key: e.key, code: e.code,
+        clip: e.clipboardData ? e.clipboardData.getData("text/plain") : null,
+        files: e.target && e.target.files ? Array.from(e.target.files).map(f => f.name) : null,
+      });
+    }, true);
+  }
+  // What the page did not create itself: added nodes and title changes.
+  const added = [];
+  const titles = [document.title];
+  // Counted once the parser is done; the parser's own trailing whitespace is not an addition.
+  let parsed = false;
+  document.addEventListener("DOMContentLoaded", () => { parsed = true; });
+  new MutationObserver((records) => {
+    if (!parsed) return;
+    for (const r of records) for (const n of r.addedNodes) if (!(n.nodeType === 3 && !n.textContent.trim())) added.push(n.nodeName + "#" + (n.id || "") + "@" + r.target.nodeName + ":" + JSON.stringify((n.textContent || "").slice(0, 20)));
+  }).observe(document.documentElement, { childList: true, subtree: true });
+  setInterval(() => { if (titles[titles.length - 1] !== document.title) titles.push(document.title); }, 50);
+  const shadowHosts = [];
+  const attach = Element.prototype.attachShadow;
+  Element.prototype.attachShadow = function (init) { shadowHosts.push(this.nodeName + "#" + this.id); return attach.call(this, init); };
+  window.__report = () => JSON.stringify({ log, added, titles, shadowHosts, title: document.title,
+    children: Array.from(document.documentElement.children).map(n => n.nodeName),
+    value: document.getElementById("ta").value });
+})();
+</script>
+</body>
+</html>
