@@ -120,24 +120,36 @@ def choose(spec: int | str, display_name: str | None = None) -> int:
 def profile_matches(cmdline: bytes, profile: str) -> bool:
     """Whether a process command line (raw ``/proc/PID/cmdline``) runs ``profile``.
 
-    The ``--user-data-dir`` value is compared with ``profile`` after both are
-    resolved (realpath). Chrome rewrites its browser process's title, so its
-    arguments arrive joined by spaces in one string rather than separated by
-    NULs; there the value may end at any space, and each such cut is tried.
+    Chrome rewrites its main process's title, so its arguments arrive joined
+    by spaces in one string rather than separated by NULs; both forms are
+    read from the raw bytes. When ``--user-data-dir`` is given more than
+    once, the last one is the one Chrome uses, so only the last counts. Its
+    value is compared with ``profile`` after both are resolved (realpath);
+    in the space-joined form the value may end at any space, and each such
+    cut is tried.
     """
     want = os.path.realpath(profile)
-    for arg in cmdline.split(b"\0"):
-        start = 0
-        while (i := arg.find(b"--user-data-dir=", start)) >= 0:
-            start = i + 1
-            if i and arg[i - 1:i] != b" ":
-                continue  # inside another argument
-            value = arg[i + len(b"--user-data-dir="):]
-            cuts = [k for k in range(len(value)) if value[k:k + 1] == b" "] + [len(value)]
-            for k in cuts:
-                if value[:k] and os.path.realpath(os.fsdecode(value[:k])) == want:
-                    return True
-    return False
+    switch = b"--user-data-dir="
+    last = None
+    start = 0
+    while (i := cmdline.find(switch, start)) >= 0:
+        start = i + 1
+        if i == 0 or cmdline[i - 1:i] in (b" ", b"\0"):
+            last = i
+    if last is None:
+        return False
+    value = cmdline[last + len(switch):].split(b"\0", 1)[0]
+    cuts = [k for k in range(len(value)) if value[k:k + 1] == b" "] + [len(value)]
+    return any(value[:k] and os.path.realpath(os.fsdecode(value[:k])) == want for k in cuts)
+
+
+def effective_profile(args: list[str]) -> str | None:
+    """The profile Chrome will use for ``args``: the last ``--user-data-dir``."""
+    found = None
+    for arg in args:
+        if arg.startswith("--user-data-dir="):
+            found = arg.split("=", 1)[1]
+    return found
 
 
 def _cmdline(pid: int) -> bytes:

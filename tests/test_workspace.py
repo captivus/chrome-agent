@@ -73,6 +73,28 @@ def test_profile_matches_nul_separated_and_chrome_title(tmp_path):
     assert profile_matches(b"chrome --user-data-dir=" + prof.encode(), prof)  # at the very end
 
 
+def test_the_last_user_data_dir_is_the_one_that_counts(tmp_path):
+    ours, callers = str(tmp_path / "session-ours"), str(tmp_path / "callers")
+    for sep in (b"\0", b" "):  # NUL-separated, and Chrome's space-joined title
+        both = sep.join([b"chrome", b"--user-data-dir=" + ours.encode(), b"--no-first-run",
+                         b"--user-data-dir=" + callers.encode(), b"about:blank"])
+        assert profile_matches(both, callers)
+        assert not profile_matches(both, ours)
+
+
+def test_effective_profile_is_the_last():
+    from chrome_agent.workspace import effective_profile
+    assert effective_profile(["chrome", "--user-data-dir=/a", "--x", "--user-data-dir=/b"]) == "/b"
+    assert effective_profile(["chrome", "--user-data-dir=/a"]) == "/a"
+    assert effective_profile(["chrome"]) is None
+
+
+def test_profile_matches_a_path_with_spaces_in_both_forms(tmp_path):
+    prof = str(tmp_path / "my profile")
+    assert profile_matches(b"chrome\0--user-data-dir=" + prof.encode() + b"\0--x\0", prof)
+    assert profile_matches(b"chrome --user-data-dir=" + prof.encode() + b" --x", prof)
+
+
 def test_profile_matches_refuses_other_profiles(tmp_path):
     prof = str(tmp_path / "session-abc")
     assert not profile_matches(b"chrome\0--user-data-dir=" + prof.encode() + b"2\0", prof)   # a longer name

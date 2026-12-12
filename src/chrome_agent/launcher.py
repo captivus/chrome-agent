@@ -348,7 +348,9 @@ async def launch_browser(
         if workspace_target is not None:
             from .workspace import Placer, focus_and_pointer
             placement_before = focus_and_pointer(env)
-            placer = Placer(env.get("DISPLAY"), session_dir, workspace_target).start()
+            from .workspace import effective_profile
+            # The last --user-data-dir wins in Chrome; a caller's after `--` may replace ours.
+            placer = Placer(env.get("DISPLAY"), effective_profile(args) or session_dir, workspace_target).start()
         # A session of its own: the browser outlives the command that launched it. Codex ends a command by killing
         # its process group, sandboxed or not (measured 2026-12-07: Chrome was gone the moment `launch` returned, as
         # it was when the launch's process group was killed by hand). Ownership, not the process group, decides when
