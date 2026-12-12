@@ -286,6 +286,8 @@ Two things go wrong when AI agents launch browsers on a workstation. A headed wi
 
 **Onto your screen when you need it.** `launch --display desktop` (or `restore --display desktop`) opens on your desktop -- e.g. so you can sign in to a site yourself. `chrome-agent move <instance> --to desktop` brings a running browser onto your screen and `--to virtual` takes it off again, keeping its name, port, tabs, logins and cookies: a browser cannot change X display while it runs, so this is `save --stop` and `restore` in one step, through a snapshot that is deleted once the browser is back (it needs the snapshot key, see below).
 
+**On another workspace, out of your way.** `launch --display desktop --workspace N` opens the browser on workspace N of your screen (counting from 0), and `--workspace spare` on the highest-numbered workspace with nothing on it. The window never appears on the workspace you are looking at, does not take your keyboard focus and does not move your pointer: before Chrome starts, chrome-agent watches the X server for this launch's window and sets the window manager's "open on this workspace" and "do not focus" hints on it before it is shown, leaving every other window alone. The launch output reports where the window went and whether your focus and pointer stayed put; if the window manager showed the window before the hint arrived, chrome-agent moves it at once and reports `"flash": true`. Linux/X11 only (it uses `python-xlib`).
+
 **Silent by default.** Every browser chrome-agent launches or restores, wherever it is displayed, is started with Chrome's own `--disable-audio-output --disable-audio-input`, placed right after the executable: Chrome uses fake audio streams and opens no device in either direction, whatever audio server there is or isn't. An agent's page never plays on your speakers or hears your room, while its audio path still runs (media plays and fires events, Web Audio renders; `getUserMedia` finds no microphone). Inherited `PULSE_SINK`, `PULSE_SOURCE` and `PULSE_PROP*` are dropped from Chrome's environment. Opt-ins, on `launch` and `restore` (not saved, so a `move` is silent again): `--audio speakers` uses only `--disable-audio-input`; `--mic real` keeps the real microphone and sends output to a null sink, `agents_null`, which chrome-agent creates as you when it is missing and uses only if the sink object and its monitor belong to a loaded null-sink module (checked within 3 s, with the environment Chrome gets; Chrome gets `PULSE_SINK=agents_null` and `node.dont-reconnect=true`, so a stream whose sink has gone ends instead of falling back to your speakers) -- if it can't be had, the launch is refused; both together give ordinary audio. Your default devices, volumes and other streams are not touched. Details in `src/chrome_agent/audio.py`.
 
 **Gone with the agent: owners.** An agent's launch or restore records the agent session's process as the instance's **owner** -- pid, start time and PID namespace, so a recycled PID never passes for it. The per-instance supervisor checks the owner every 5 seconds and stops the browser after two checks find it gone, so an agent browser outlives its session by about 10 seconds. A browser launched or restored with `--keep`, released with `chrome-agent keep`, or launched or restored from your terminal has no owner and runs until stopped. Restores are owned too because agents routinely restore logged-in sessions to work in them, and such a browser would otherwise never be stopped; stopping it loses only what changed since the snapshot, which is left as it was. An agent bringing a session back *for you* should pass `--keep` (and usually `--display desktop`). Nothing ever stops a browser on an uncertain answer, and there is no age-based sweep: a browser is stopped because the session it belongs to ended, never because it has been running a long time.
@@ -361,6 +363,73 @@ chrome-agent myproject-01 Runtime.evaluate '{"expression": "document.title", "re
 
 Chrome processes dispatched input events identically to physical input. A human watching the browser sees the cursor move, buttons depress, text highlight, and pages load in real time.
 
+## Acting as a Person
+
+Some sites watch for automated input. They look at *how* a page is driven, not only at what is done: a click that arrives with no pointer movement before it, keys pressed 0 ms apart, a whole paragraph that appears in one instant, an element or script that was not there before. The plain locate-act-verify loop above produces exactly those signals. `chrome-agent human` drives a page the way a person at a mouse and keyboard would instead, and pairs with quiet-page mode (next section), which keeps chrome-agent itself from leaving any trace in the page.
+
+```bash
+chrome-agent launch --quiet-page
+chrome-agent human mysite-01 navigate https://example.com/        # as if typed into the address bar
+chrome-agent human mysite-01 click 380 220 120 36                 # move there, rest, press, hold, release
+chrome-agent human mysite-01 type "Hello there"                   # key by key, at a typist's pace
+chrome-agent human mysite-01 paste "A longer note"                # through the clipboard, with Ctrl+V
+chrome-agent human mysite-01 choose-file 40 230 260 36 ~/report.pdf
+chrome-agent human mysite-01 scroll 600                           # the mouse wheel, in notches
+chrome-agent human mysite-01 read scan                            # look at the page for a moment
+```
+
+**The actions.** Each prints one line of JSON describing what it did.
+
+| Action | What happens |
+|---|---|
+| `move X Y` | The pointer travels to the point along a slightly curved path, quick in the middle and slow at each end. |
+| `click X Y [W H]` | Moves to the point (or to a natural spot inside the W x H box, near its middle but rarely dead centre), rests briefly, presses, holds about a tenth of a second, releases. |
+| `type TEXT` | Presses real keys one at a time, with the key names a keyboard reports, Shift held for capitals, keys overlapping slightly when typed fast, and the occasional typo noticed and corrected with Backspace. `TEXT` of `-` reads standard input. |
+| `paste TEXT` | Puts the text on the browser's own clipboard and presses Ctrl+V, so the page receives an ordinary paste event. The clipboard is cleared again afterwards. |
+| `choose-file X Y [W H] PATH...` | Clicks the file control for real; when the browser's file chooser opens, chrome-agent answers it with the given files, so the page sees a click followed by an ordinary file selection. If no chooser opens (the click missed), it fails and chooses nothing. |
+| `scroll DY [X Y]` | Turns the mouse wheel by about DY pixels (moving to X Y first if given): notches of 100 px, a few at a time, with pauses between. `--trackpad` gives small smooth steps instead. |
+| `key NAME [MODIFIER...]` | One key press, e.g. `key Enter` or `key a Control` (modifiers are held around it). |
+| `read [SECONDS\|KIND]` | Waits as a person looking at the screen would: `glance`, `confirm`, `scan`, `decide` or `read`, or a number of seconds. |
+| `navigate URL` | Opens a URL as if typed into the address bar. Use it to arrive; after that, click links as a person would. |
+| `address`, `viewport`, `screenshot PATH` | Read the current URL, the visible page size, or save a picture of the page. |
+
+**Realistic timing.** A move takes as long as it would take a person's hand: longer for a far or small target, roughly half a second to a second across a page, and a long move now and then overshoots slightly and corrects. Typing runs at 45-70 words a minute unless `--wpm` says otherwise -- faster on common letter pairs, slower at the start of a word and after punctuation, often with a pause at the end of a sentence -- and makes about one typo in fifty to a hundred keys (`--typo-rate`, 0 for none). Every timing is drawn from a spread rather than fixed, so no two runs are alike.
+
+**The resting hand.** While `read` waits, the pointer behaves like a hand resting on a mouse: still most of the time, with an occasional small, smooth slide. Successive slides keep roughly the same direction, even across separate `read` commands, and stay within about 45 px of where the last move, click or scroll left the pointer, so a few minutes of reading never wander across the page. The pointer's position is remembered between commands, so each action starts where the previous one ended.
+
+**Reproducible and recordable.** `--seed N` makes the motion and timing repeat exactly, for tests. `--record FILE` appends every command sent to the browser, timestamped, as JSON lines, so a run can be inspected afterwards. Choose the tab with `--url PART` or `--target-id ID`. From Python, `chrome_agent.human.HumanSession` offers the same actions plus `ax_find`, which finds controls and their on-screen boxes in the page's accessibility tree, and `chrome_agent.human.motion` has the timing models as plain functions.
+
+**How it reads the page.** A `human` session never runs script in the page. It sees the page through what the browser itself knows: screenshots, the accessibility tree (roles and names of controls) and layout boxes. Every event the page receives is a genuine input event (`isTrusted` is true), the same kind a physical mouse and keyboard produce.
+
+## Quiet-Page Mode
+
+By default chrome-agent is free to touch the page: it draws a window border and badge, prefixes the title, and lets any one-shot command run script in the page or change it. Those are useful for ordinary work and visible to the page. `launch --quiet-page` starts a browser that chrome-agent leaves alone:
+
+```bash
+chrome-agent launch --quiet-page          # also implies --no-window-border
+chrome-agent status                       # shows "quiet-page" next to the instance
+```
+
+**What it refuses, and why.** For a quiet-page instance, chrome-agent refuses -- with a message saying why -- any command that would run script in the page, change its document, styles or storage, or change what the page reads about its surroundings, since the page could notice any of these:
+
+- running or watching script (`Runtime`, `Debugger`) and adding script to new documents;
+- changing the page's document, styles or storage (`DOM`, `CSS`, `DOMStorage`, `IndexedDB`, `Storage`, ...): in these areas only an explicit list of read-only commands is allowed, so a new command in a later Chrome is refused until someone adds it;
+- changing what the browser reports about itself (user agent, screen size, permissions) or intercepting the page's network traffic;
+- navigating to a `javascript:` URL, which runs script in the current page;
+- setting a file input's files directly (use `human choose-file`, which goes through the real chooser);
+- choosing a tab by number, which loads a small helper extension.
+
+Reading stays allowed: screenshots, the accessibility tree, layout boxes, URLs, and all `Input` events. `status`, `save` and `restore` work without touching the pages, and the quiet-page setting is kept when a session is saved and restored. The full lists are in `src/chrome_agent/quiet.py`. There is deliberately no switch to allow page script for one command; to inspect such a page with script, use a separate, ordinary instance.
+
+**Known limits.**
+
+- Two pastes on the same X display take turns, so they never receive each other's text.
+- `paste` needs `xclip` and a browser on an X display (not `--headless`).
+- `type` knows the US keyboard layout. Characters it cannot type (emoji, accented letters, CJK) arrive as a single text insertion, as from an emoji picker or input method.
+- In a text field with a `maxlength` that is already full, a corrected typo can erase a character that was there before. Use `--typo-rate 0` or `paste` for such fields.
+- Scrolling does not bring a control into view by itself: scroll, then look for the control again.
+- The browser on a virtual display has no real window focus, so focus is emulated for the page.
+
 ## Python API
 
 ```python
@@ -388,7 +457,7 @@ chrome-agent launch                     # marked (default)
 chrome-agent launch --no-window-border  # no marker
 ```
 
-The marker is suppressed automatically when running `--headless` (no visible window) or with `--fingerprint` (the in-page marker is page-observable, and stealth is the point on the sites where fingerprinting is used).
+The marker is suppressed automatically when running `--headless` (no visible window), with `--quiet-page` (see Quiet-Page Mode), or with `--fingerprint` (the in-page marker is page-observable, and stealth is the point on the sites where fingerprinting is used).
 
 ## Browser Fingerprinting
 
@@ -464,6 +533,7 @@ Monitor is specific to Claude Code. Agents on other harnesses can still be event
 - Python >= 3.11
 - Google Chrome or Chromium (system-installed)
 - Linux with xdotool (optional, for virtual desktop pinning)
+- xclip, for `chrome-agent human ... paste` (`sudo apt install xclip`)
 - Xvfb on Linux, for agent launches (`sudo apt install xvfb`); without it an agent must launch with `--display desktop` or `--headless`
 
 ## Releasing (maintainer)
