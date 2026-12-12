@@ -55,6 +55,8 @@ class InstanceInfo:
     display: str | None = None
     # Launched with --quiet-page: nothing page-observable is done to it.
     quiet_page: bool = False
+    # Set by a launch with --workspace (not stored): where the window went (workspace.py).
+    placement: dict | None = None
 
 
 class InstanceNotFoundError(Exception):

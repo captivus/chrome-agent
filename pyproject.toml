@@ -24,6 +24,7 @@ dependencies = [
     "cryptography>=43",
     "keyring>=25",
     "websockets>=16.0",
+    "python-xlib>=0.33; sys_platform == 'linux'",
 ]
 
 [project.scripts]

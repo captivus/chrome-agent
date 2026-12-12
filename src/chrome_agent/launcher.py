@@ -139,6 +139,7 @@ async def launch_browser(
     audio: str = "silent",
     mic: str = "silent",
     quiet_page: bool = False,
+    workspace: int | str | None = None,
 ) -> InstanceInfo:
     """Launch Chrome with CDP enabled and register as a named instance.
 
@@ -172,6 +173,10 @@ async def launch_browser(
     prefix (it implies ``window_border=False``), and the instance is recorded
     as ``quiet_page`` so one-shots refuse page-observable commands (quiet.py).
     It is kept in the launch record, so save/restore keeps it.
+    ``workspace`` (a number, or "spare" for the highest-numbered workspace
+    with no window on it) puts a desktop browser's window on that workspace
+    before it is first shown, without focus (see workspace.py); the result
+    is on the returned InstanceInfo as ``placement``.
 
     Returns InstanceInfo with name, port, pid, browser_version, user_data_dir.
 
@@ -187,6 +192,18 @@ async def launch_browser(
 
     # A virtual display is found or started before anything else, so a
     # missing Xvfb fails the launch before a profile is created.
+    # A workspace is chosen before anything starts, so a bad one fails the launch cleanly.
+    workspace_target = None
+    if workspace is not None:
+        from .workspace import WorkspaceError, choose
+        if isinstance(workspace, str):
+            from .workspace import parse_workspace
+            workspace = parse_workspace(workspace)
+        if headless or display == "virtual":
+            raise WorkspaceError("--workspace places a window on your desktop: it needs --display desktop, not "
+                                 + ("--headless" if headless else "a virtual display"))
+        workspace_target = choose(workspace, os.environ.get("DISPLAY"))
+
     virtual_display = None
     if display == "virtual" and not headless:
         from .virtual_display import acquire_display
@@ -325,6 +342,13 @@ async def launch_browser(
         apply_plan(plan_audio(audio=audio, mic=mic, env=env), env, args)
 
         # Phase 4: Launch subprocess
+        # With --workspace, the watcher that hints the window onto its
+        # workspace is in place before Chrome can create it.
+        placer = placement_before = None
+        if workspace_target is not None:
+            from .workspace import Placer, focus_and_pointer
+            placement_before = focus_and_pointer(env)
+            placer = Placer(env.get("DISPLAY"), session_dir, workspace_target).start()
         # A session of its own: the browser outlives the command that launched it. Codex ends a command by killing
         # its process group, sandboxed or not (measured 2026-12-07: Chrome was gone the moment `launch` returned, as
         # it was when the launch's process group was killed by hand). Ownership, not the process group, decides when
@@ -391,8 +415,11 @@ async def launch_browser(
             process=process, status=status, port=port, session_dir=session_dir, registry_path=registry_path,
             pid_start=pid_start, instance_name=instance_name, launch_record=launch_record, owner=owner,
             working_dir=working_dir, env=env, headless=headless, pin_to_desktop=pin_to_desktop, desktop=desktop,
-            draw_border=draw_border, quiet_page=quiet_page)
+            draw_border=draw_border, quiet_page=quiet_page,
+            placer=placer, placement_before=placement_before, workspace_target=workspace_target)
     except BaseException:
+        if placer is not None:
+            placer.stop()
         guard.abandon()
         raise
     guard.release()
@@ -401,11 +428,17 @@ async def launch_browser(
 
 async def _register_and_hand_over(*, process, status, port, session_dir, registry_path, pid_start, instance_name,
                                   launch_record, owner, working_dir, env, headless, pin_to_desktop, desktop,
-                                  draw_border, quiet_page=False):
+                                  draw_border, quiet_page=False, placer=None, placement_before=None,
+                                  workspace_target=None):
     # Phase 6: Pin to desktop (Linux/X11, best-effort)
     # (Not for a browser sent to another display -- a restored one on a
     # virtual display -- which has no place on this display's desktops.)
-    if pin_to_desktop and not headless and env.get("DISPLAY") == os.environ.get("DISPLAY"):
+    placement = None
+    if placer is not None:
+        # --workspace: the window was hinted onto its workspace before it was
+        # shown. Check, and move it at once only if that did not work.
+        placement = await _check_placement(process.pid, placer, placement_before, workspace_target, env)
+    elif pin_to_desktop and not headless and env.get("DISPLAY") == os.environ.get("DISPLAY"):
         await _move_to_launching_desktop(pid=process.pid, desktop=desktop)
 
     # Phase 7: Register in the instance registry
@@ -427,6 +460,7 @@ async def _register_and_hand_over(*, process, status, port, session_dir, registr
         quiet_page=quiet_page,
     )
     instance_info.display = env.get("DISPLAY") if not headless else None
+    instance_info.placement = placement
 
     # Phase 8: Spawn the per-instance supervisor (headed launches only). It is a
     # detached process -- it must survive the caller exiting (fire-and-forget
@@ -454,6 +488,49 @@ async def _register_and_hand_over(*, process, status, port, session_dir, registr
         )
 
     return instance_info
+
+
+async def _check_placement(pid: int, placer, before: dict, target: int, env: dict) -> dict:
+    """What became of a --workspace window: where it is, and whether anything showed.
+
+    ``flash`` is true when the window had to be moved after it was shown (the
+    hint lost the race, the window manager ignored it, or no window of ours
+    was seen), i.e. it may have appeared briefly on the workspace in view.
+    """
+    from .workspace import focus_and_pointer, move_now, window_desktop
+
+    result = await asyncio.to_thread(placer.result, 15.0)
+    placer.stop()
+    flash = False
+    window = result["window"] if result else None
+    actual = None
+    if window is None:
+        await _move_to_launching_desktop(pid=pid, desktop=target)
+        flash = True
+    else:
+        # The window manager records the workspace it chose once it manages the window.
+        for _ in range(40):
+            actual = await asyncio.to_thread(window_desktop, window, env.get("DISPLAY"))
+            if actual == target:
+                break
+            await asyncio.sleep(0.05)
+        if result["lost_race"] or actual != target:
+            await asyncio.to_thread(move_now, window, target, env)
+            flash = True
+            await asyncio.sleep(0.1)
+            actual = await asyncio.to_thread(window_desktop, window, env.get("DISPLAY"))
+    # Let the window manager finish mapping before comparing focus and pointer.
+    await asyncio.sleep(0.3)
+    after = await asyncio.to_thread(focus_and_pointer, env)
+    return {
+        "workspace": actual,
+        "requested": target,
+        "window": window,
+        "lost_race": bool(result and result["lost_race"]),
+        "flash": flash,
+        "focus_unchanged": before["focus"] == after["focus"],
+        "pointer_unchanged": before["pointer"] == after["pointer"],
+    }
 
 
 def cleanup_sessions(

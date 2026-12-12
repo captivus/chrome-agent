@@ -262,7 +262,7 @@ def _print_static_usage() -> None:
     print("Operational commands:")
     print("  launch [--display virtual|desktop] [--keep] [--headless] [--port PORT]")
     print("         [--audio silent|speakers] [--mic silent|real]")
-    print("         [--fingerprint PATH] [--no-window-border] [--quiet-page]")
+    print("         [--fingerprint PATH] [--no-window-border] [--quiet-page] [--workspace N|spare]")
     print("         [-- CHROME_ARGS]                                       Launch Chrome")
     print("  status [<instance>]                                    List instances: display, owner, tabs")
     print("  status --unregistered                                  List chrome-agent browsers missing from the registry")
@@ -394,6 +394,7 @@ async def _run_launch(args: list[str]) -> None:
     quiet_page = False
     display = None
     keep = False
+    workspace = None
     audio = mic = "silent"
     extra_args = []
     i = 0
@@ -404,6 +405,16 @@ async def _run_launch(args: list[str]) -> None:
             break
         elif args[i] == "--display":
             display = _parse_display(args, i)
+            i += 2
+        elif args[i] == "--workspace":
+            from .workspace import WorkspaceError, parse_workspace
+            try:
+                if i + 1 >= len(args):
+                    raise WorkspaceError("--workspace takes a workspace number (0, 1, ...) or spare")
+                workspace = parse_workspace(args[i + 1])
+            except WorkspaceError as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                sys.exit(1)
             i += 2
         elif args[i] == "--keep":
             keep = True
@@ -456,8 +467,9 @@ async def _run_launch(args: list[str]) -> None:
             audio=audio,
             mic=mic,
             quiet_page=quiet_page,
+            **({"workspace": workspace} if workspace is not None else {}),
         )
-    except (BrowserNotFoundError, RuntimeError, TimeoutError) as exc:  # incl. VirtualDisplayError
+    except (BrowserNotFoundError, RuntimeError, TimeoutError) as exc:  # incl. VirtualDisplayError, WorkspaceError
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
 
@@ -477,6 +489,12 @@ async def _run_launch(args: list[str]) -> None:
         print(f"  Owner:   {describe(owner) + ' (stopped when it exits)' if owner else 'none -- runs until stopped'}")
         if quiet_page:
             print("  Quiet:   page untouched (no border/title/script); page script refused")
+        if getattr(result, "placement", None) is not None:
+            p = result.placement
+            print(f"  Workspace: {p['workspace']} (asked {p['requested']})"
+                  + ("; moved after it was shown (may have flashed)" if p["flash"] else "; placed before shown")
+                  + ("" if p["focus_unchanged"] else "; FOCUS CHANGED")
+                  + ("" if p["pointer_unchanged"] else "; POINTER MOVED"))
     else:
         report = {
             "name": result.name,
@@ -493,6 +511,8 @@ async def _run_launch(args: list[str]) -> None:
         }
         if quiet_page:
             report["quiet_page"] = True
+        if getattr(result, "placement", None) is not None:
+            report["placement"] = result.placement
         print(json.dumps(report))
 
 
