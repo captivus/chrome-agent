@@ -417,3 +417,147 @@ def test_cancelled_paste_does_not_keep_the_clipboard_lock(tmp_path, monkeypatch)
 
     asyncio.run(scenario())
     assert pasted == ["later"]
+
+
+# -- round 2: parameters that inject, more domains, observation-only methods -------------
+
+PARAM_REFUSED = [
+    ("Page.reload", {"scriptToEvaluateOnLoad": "document.title='x'"}),
+    ("Page.navigate", {"url": "https://example.test/", "referrer": "https://elsewhere.test/"}),
+    ("Page.captureScreenshot", {"captureBeyondViewport": True}),
+    ("Target.setAutoAttach", {"autoAttach": True, "waitForDebuggerOnStart": True, "flatten": True}),
+    ("Target.autoAttachRelated", {"targetId": "X", "waitForDebuggerOnStart": True}),
+]
+PARAM_ALLOWED = [
+    ("Page.reload", {}), ("Page.reload", {"ignoreCache": True}), ("Page.reload", {"scriptToEvaluateOnLoad": ""}),
+    ("Page.navigate", {"url": "https://example.test/", "transitionType": "typed"}),
+    ("Page.navigate", {"url": "https://example.test/", "referrer": ""}),
+    ("Page.captureScreenshot", {"format": "png"}), ("Page.captureScreenshot", {"captureBeyondViewport": False}),
+    ("Target.setAutoAttach", {"autoAttach": True, "waitForDebuggerOnStart": False, "flatten": True}),
+]
+
+
+@pytest.mark.parametrize("method,params", PARAM_REFUSED)
+def test_parameters_that_inject_are_refused(method, params):
+    assert refusal(method, params), (method, params)
+
+
+@pytest.mark.parametrize("method,params", PARAM_ALLOWED)
+def test_plain_parameters_are_allowed(method, params):
+    assert refusal(method, params) is None, (method, params)
+
+
+def test_one_shot_refuses_reload_with_script(fake_registry, monkeypatch, capsys):
+    assert _main(monkeypatch, "q-01", "Page.reload", '{"scriptToEvaluateOnLoad":"alert(1)"}') == 1
+    assert "--quiet-page" in capsys.readouterr().err
+
+
+def test_human_send_refuses_reload_with_script():
+    from chrome_agent.human.session import HumanSession
+    from chrome_agent.registry import InstanceInfo
+
+    h = HumanSession("q-01")
+    h.info = InstanceInfo(name="q-01", port=1, pid=1, browser_version="x", quiet_page=True)
+
+    async def no_send(*a, **k):
+        raise AssertionError("sent to the browser")
+    h._send = no_send
+    with pytest.raises(QuietPageRefusal):
+        asyncio.run(h.send("Page.reload", {"scriptToEvaluateOnLoad": "1"}))
+
+
+MORE_REFUSED = [
+    "Autofill.trigger", "Autofill.setAddresses", "Autofill.enable",
+    "BluetoothEmulation.enable", "BluetoothEmulation.simulateAdvertisement",
+    "Console.enable", "DOMDebugger.setDOMBreakpoint", "DOMDebugger.setEventListenerBreakpoint",
+    "EventBreakpoints.setInstrumentationBreakpoint", "Extensions.loadUnpacked", "Extensions.setStorageItems",
+    "FedCm.resetCooldown", "HeapProfiler.collectGarbage", "HeapProfiler.takeHeapSnapshot", "HeapProfiler.enable",
+    "Profiler.start", "Profiler.startPreciseCoverage", "Memory.forciblyPurgeJavaScriptMemory",
+    "Memory.prepareForLeakDetection", "Memory.simulatePressureNotification", "Memory.getDOMCountersForLeakDetection",
+    "Security.setIgnoreCertificateErrors", "Security.handleCertificateError", "Security.setOverrideCertificateErrors",
+    "SmartCardEmulation.enable", "WebAuthn.addVirtualAuthenticator", "WebAuthn.enable",
+    "HeadlessExperimental.beginFrame", "Target.exposeDevToolsProtocol", "Target.sendMessageToTarget",
+    "Browser.addPrivacySandboxEnrollmentOverride", "Browser.addPrivacySandboxCoordinatorKeyConfig",
+]
+MORE_ALLOWED = [
+    "Network.enableReportingApi", "Network.setAttachDebugStack", "Network.enableDeviceBoundSessions",
+    "Network.loadNetworkResource", "Network.clearAcceptedEncodingsOverride",
+    "Storage.trackCacheStorageForOrigin", "Storage.trackCacheStorageForStorageKey",
+    "Storage.untrackCacheStorageForOrigin", "Storage.trackIndexedDBForOrigin", "Storage.untrackIndexedDBForStorageKey",
+    "Storage.setInterestGroupTracking", "Storage.setInterestGroupAuctionTracking", "Storage.setSharedStorageTracking",
+    "Storage.setStorageBucketTracking", "Storage.setAttributionReportingTracking",
+    "DOMDebugger.getEventListeners", "FedCm.enable", "FedCm.selectAccount", "FedCm.clickDialogButton",
+    "Memory.getDOMCounters", "Memory.getSamplingProfile", "Security.enable", "Target.attachToTarget",
+    "Target.getTargets", "Target.createTarget", "Browser.setWindowBounds", "Tracing.start", "Log.enable",
+    "Audits.checkContrast", "Performance.getMetrics", "LayerTree.enable", "SystemInfo.getInfo",
+    "DeviceAccess.selectPrompt", "Input.synthesizeScrollGesture", "IO.read",
+]
+NOT_OBSERVATION = [
+    "Storage.setAttributionReportingLocalTestingMode", "Storage.sendPendingAttributionReports",
+    "Storage.runBounceTrackingMitigations", "Storage.setProtectedAudienceKAnonymity", "Network.setCookieControls",
+]
+
+
+@pytest.mark.parametrize("method", MORE_REFUSED + NOT_OBSERVATION)
+def test_more_mutators_are_refused(method):
+    assert refusal(method, {}), method
+
+
+@pytest.mark.parametrize("method", MORE_ALLOWED)
+def test_observation_only_methods_are_allowed(method):
+    assert refusal(method, {}) is None, method
+
+
+# -- the clipboard lock is per X server, however the display is written -------------------
+
+def test_clipboard_lock_name_normalises_the_display():
+    import socket
+
+    from chrome_agent.human.session import clipboard_lock_name
+    same = [":95", ":95.0", ":95.1", "unix:95", "localhost:95", "127.0.0.1:95", f"{socket.gethostname()}:95.0"]
+    assert len({clipboard_lock_name(d) for d in same}) == 1
+    assert clipboard_lock_name(":95") != clipboard_lock_name(":96")
+    assert clipboard_lock_name("otherhost:95") != clipboard_lock_name(":95")
+
+
+def test_clipboard_lock_is_shared_by_display_spellings(tmp_path, monkeypatch):
+    import fcntl
+
+    import chrome_agent.human.session as session_mod
+    monkeypatch.setattr(session_mod, "PASTE_LOCK_DIR", str(tmp_path))
+    held = session_mod._lock_display_clipboard(":95")
+    try:
+        fd = session_mod._clipboard_lock_fd(":95.0")
+        try:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(fd)
+    finally:
+        os.close(held)
+
+
+# -- routing: `human` the instance vs `human` the subcommand, more cases -----------------
+
+@pytest.fixture
+def routes2(tmp_path, monkeypatch):
+    reg = tmp_path / "registry.json"
+    base = {"port": 1, "pid": 999999999, "browser_version": "x", "user_data_dir": str(tmp_path / "p")}
+    _write_registry(reg, human=dict(base), **{"Page.demo-01": dict(base), "Page.demo": dict(base)})
+    monkeypatch.setattr(registry, "REGISTRY_PATH", str(reg))
+    seen = []
+
+    async def one_shot(**kw):
+        seen.append(("one-shot", kw["instance_name"], kw["method"]))
+    monkeypatch.setattr(cli, "_run_cdp_one_shot", one_shot)
+    monkeypatch.setattr("chrome_agent.human.cli.run_human",
+                        lambda args, target_spec, target_by: seen.append(("human", *args)))
+    return seen
+
+
+def test_human_subcommand_on_an_instance_with_a_dotted_name(routes2, monkeypatch):
+    assert _main(monkeypatch, "human", "Page.demo-01", "viewport") == 0
+    assert _main(monkeypatch, "human", "Page.demo", "viewport") == 0  # method-shaped, but an instance
+    assert _main(monkeypatch, "human", "Page.getLayoutMetrics") == 0
+    assert routes2 == [("human", "Page.demo-01", "viewport"), ("human", "Page.demo", "viewport"),
+                       ("one-shot", "human", "Page.getLayoutMetrics")]

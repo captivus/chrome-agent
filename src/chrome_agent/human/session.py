@@ -621,10 +621,34 @@ class HumanSession:
 PASTE_LOCK_DIR = "/tmp/chrome-agent"
 
 
+_LOCAL_HOSTS = {"", "unix", "localhost", "127.0.0.1", "::1"}
+
+
+def clipboard_lock_name(display: str) -> str:
+    """One lock name per X server: ``clipboard-<host>-<number>``.
+
+    A display is ``[host]:number[.screen]``. The clipboard belongs to the
+    server, not the screen, so the screen is dropped. ``:95``, ``unix:95``,
+    ``localhost:95``, ``127.0.0.1:95`` and this machine's own name are the
+    same local server 95 (over a socket or TCP, whichever it listens on), so
+    they share ``local``. A display on another host is a different server.
+    """
+    import socket
+
+    host, sep, rest = display.rpartition(":")
+    if not sep:
+        host, rest = "", display
+    number = rest.split(".", 1)[0] or "0"
+    host = host.strip("[]").lower()
+    if host in _LOCAL_HOSTS or host == socket.gethostname().lower():
+        host = "local"
+    return "clipboard-" + re.sub(r"[^A-Za-z0-9.]", "_", f"{host}-{number}")
+
+
 def _clipboard_lock_fd(display: str) -> int:
     os.makedirs(PASTE_LOCK_DIR, exist_ok=True)
-    name = re.sub(r"[^A-Za-z0-9.]", "_", display)
-    return os.open(os.path.join(PASTE_LOCK_DIR, f"clipboard-{name}.lock"), os.O_RDWR | os.O_CREAT, 0o664)
+    return os.open(os.path.join(PASTE_LOCK_DIR, clipboard_lock_name(display) + ".lock"),
+                   os.O_RDWR | os.O_CREAT, 0o664)
 
 
 def _lock_display_clipboard(display: str) -> int:

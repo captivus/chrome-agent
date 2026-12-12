@@ -24,6 +24,27 @@ REFUSED_METHODS = {
     "Browser.setPermission": "it changes the permissions the page reads",
     "Browser.grantPermissions": "it changes the permissions the page reads",
     "Browser.resetPermissions": "it changes the permissions the page reads",
+    "Browser.addPrivacySandboxEnrollmentOverride": "it changes what the page's privacy sandbox APIs return",
+    "Browser.addPrivacySandboxCoordinatorKeyConfig": "it changes what the page's privacy sandbox APIs return",
+    "Target.exposeDevToolsProtocol": "it gives the page a DevTools binding it can see and call",
+    "Target.sendMessageToTarget": "it forwards an arbitrary command past these checks",
+}
+
+
+def _truthy(key):
+    return lambda params: bool(params.get(key))
+
+
+# Allowed methods with a parameter that would inject script or content, or
+# change what the page reads; refused when that parameter is given.
+PARAM_REFUSALS = {
+    "Page.reload": [(_truthy("scriptToEvaluateOnLoad"), "scriptToEvaluateOnLoad runs script in the page")],
+    "Page.navigate": [(_truthy("referrer"), "a referrer changes document.referrer, which the page reads; "
+                                            "navigate as if typed (no referrer) or click a link")],
+    "Page.captureScreenshot": [(_truthy("captureBeyondViewport"),
+                                "captureBeyondViewport resizes the page's viewport while it captures")],
+    "Target.setAutoAttach": [(_truthy("waitForDebuggerOnStart"), "it holds new pages paused for a debugger")],
+    "Target.autoAttachRelated": [(_truthy("waitForDebuggerOnStart"), "it holds new pages paused for a debugger")],
 }
 
 # Domains whose commands can change the page's document, styles, storage, or
@@ -62,6 +83,12 @@ GUARDED = {
         "getStorageKeyForFrame", "getStorageKey", "getCookies", "getUsageAndQuota", "getTrustTokens",
         "getInterestGroupDetails", "getSharedStorageMetadata", "getSharedStorageEntries",
         "getRelatedWebsiteSets", "getAffectedUrlsForThirdPartyCookieMetadata",
+        # Observation only: start or stop event reporting.
+        "trackCacheStorageForOrigin", "trackCacheStorageForStorageKey", "untrackCacheStorageForOrigin",
+        "untrackCacheStorageForStorageKey", "trackIndexedDBForOrigin", "trackIndexedDBForStorageKey",
+        "untrackIndexedDBForOrigin", "untrackIndexedDBForStorageKey", "setInterestGroupTracking",
+        "setInterestGroupAuctionTracking", "setSharedStorageTracking", "setStorageBucketTracking",
+        "setAttributionReportingTracking",
     }),
     "Emulation": ("it changes what the page reads about the device, place or time", {
         "canEmulate", "getOverriddenSensorInformation", "getScreenInfos",
@@ -76,6 +103,10 @@ GUARDED = {
         "getRequestPostData", "searchInResponseBody", "canClearBrowserCache", "canClearBrowserCookies",
         "canEmulateNetworkConditions", "getSecurityIsolationStatus", "streamResourceContent",
         "configureDurableMessages", "fetchSchemefulSite",
+        # Observation only: they report, or fetch for the inspector, and the page sees nothing.
+        "enableReportingApi", "enableDeviceBoundSessions", "setAttachDebugStack", "loadNetworkResource",
+        "getResponseBodyForInterception", "takeResponseBodyForInterceptionAsStream",
+        "clearAcceptedEncodingsOverride",
     }),
     # Request interception changes what the page receives: nothing allowed.
     "Fetch": ("request interception changes what the page receives", set()),
@@ -84,6 +115,26 @@ GUARDED = {
         "enable", "disable", "getCurrentTime", "getPlaybackRate", "resolveAnimation", "releaseAnimations",
     }),
     "ServiceWorker": ("it acts on the site's service workers", {"enable", "disable"}),
+    # Found reviewing the other domains: each can change what the page sees or
+    # receives, run or pause its script, or load into the browser.
+    "Autofill": ("it fills forms directly", set()),
+    "BluetoothEmulation": ("it changes what the page's Bluetooth API reports", set()),
+    "SmartCardEmulation": ("it changes what the page's smart-card API reports", set()),
+    "WebAuthn": ("it changes what the page's credential API returns", set()),
+    "Console": ("Console.enable reports page messages the way Runtime.enable does", set()),
+    "DOMDebugger": ("breakpoints pause the page's script", {"getEventListeners"}),
+    "EventBreakpoints": ("breakpoints pause the page's script", set()),
+    "Extensions": ("an extension loaded into the browser is detectable", set()),
+    "HeapProfiler": ("it runs the page's garbage collector or tracks its objects", set()),
+    "Profiler": ("profiling and coverage change how the page's script runs", set()),
+    "Memory": ("it purges or collects the page's memory", {
+        "getDOMCounters", "getAllTimeSamplingProfile", "getBrowserSamplingProfile", "getSamplingProfile",
+    }),
+    "Security": ("it changes which certificates the page is served with", {"enable", "disable"}),
+    "FedCm": ("it changes the sign-in dialog's behaviour", {
+        "enable", "disable", "selectAccount", "clickDialogButton", "openUrl", "dismissDialog",
+    }),
+    "HeadlessExperimental": ("it drives the page's frames", set()),
     "Page": ("it changes the page's document or what it reads", {
         "enable", "disable", "bringToFront", "captureScreenshot", "captureSnapshot", "printToPDF",
         "getFrameTree", "getLayoutMetrics", "getNavigationHistory", "getResourceContent", "getResourceTree",
@@ -139,6 +190,9 @@ def refusal(method: str, params: dict | None = None) -> str | None:
         return "a debugger attached to the page is detectable"
     if method in REFUSED_METHODS:
         return REFUSED_METHODS[method]
+    for applies, reason in PARAM_REFUSALS.get(method, ()):
+        if applies(params or {}):
+            return reason
     domain, _, name = method.partition(".")
     if domain in GUARDED:
         reason, allowed = GUARDED[domain]

@@ -11,6 +11,7 @@ Usage: chrome-agent <command> [args...]
 import asyncio
 import json
 import os
+import re
 import sys
 
 from .audio import AUDIO_CHOICES, MIC_CHOICES, describe as describe_audio
@@ -1466,6 +1467,10 @@ async def _run_cdp_one_shot(
         sys.exit(1)
 
 
+# A CDP method: a capitalised domain, a dot, a lowercase-first identifier.
+_CDP_METHOD = re.compile(r"^[A-Z][A-Za-z0-9]*\.[a-z][A-Za-z0-9]*$")
+
+
 def _looks_like_method(arg: str) -> bool:
     """Whether an argument reads as a CDP Domain.method (PascalCase domain, one dot)."""
     return (
@@ -1497,9 +1502,12 @@ def main() -> None:
     # an instance, `chrome-agent human Domain.method` stays a one-shot to it,
     # as it was before the subcommand existed.
     shadowed_instance = False
-    if command == "human" and rest and _looks_like_method(rest[0]):
+    if command == "human" and rest and _CDP_METHOD.match(rest[0]):
         from .registry import enumerate_instances
-        shadowed_instance = any(i.name == "human" for i in enumerate_instances(probe_ports=False))
+        names = {i.name for i in enumerate_instances(probe_ports=False)}
+        # Only when "human" is an instance and the next argument is a CDP
+        # method, not itself an instance (instance names may contain dots).
+        shadowed_instance = "human" in names and rest[0] not in names
 
     # Route operational commands first
     if command in OPERATIONAL_COMMANDS and not shadowed_instance:
