@@ -482,7 +482,7 @@ class HumanSession:
         # One clipboard per X display: a second paste on the same display
         # between our setting it and our Ctrl+V would paste its text here.
         # Held from setting the clipboard to clearing it.
-        lock = await asyncio.to_thread(_lock_display_clipboard, display)
+        lock = await _lock_display_clipboard_async(display)
         try:
             await self._paste_holding_clipboard(text, env)
         finally:
@@ -621,19 +621,46 @@ class HumanSession:
 PASTE_LOCK_DIR = "/tmp/chrome-agent"
 
 
+def _clipboard_lock_fd(display: str) -> int:
+    os.makedirs(PASTE_LOCK_DIR, exist_ok=True)
+    name = re.sub(r"[^A-Za-z0-9.]", "_", display)
+    return os.open(os.path.join(PASTE_LOCK_DIR, f"clipboard-{name}.lock"), os.O_RDWR | os.O_CREAT, 0o664)
+
+
 def _lock_display_clipboard(display: str) -> int:
     """Take the exclusive lock on ``display``'s clipboard (blocks); returns the fd to close."""
     import fcntl
 
-    os.makedirs(PASTE_LOCK_DIR, exist_ok=True)
-    name = re.sub(r"[^A-Za-z0-9.]", "_", display)
-    fd = os.open(os.path.join(PASTE_LOCK_DIR, f"clipboard-{name}.lock"), os.O_RDWR | os.O_CREAT, 0o664)
+    fd = _clipboard_lock_fd(display)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
     except BaseException:
         os.close(fd)
         raise
     return fd
+
+
+async def _lock_display_clipboard_async(display: str, poll: float = 0.02) -> int:
+    """The same lock, waited for on the event loop (no thread).
+
+    A blocking flock in a worker thread cannot be cancelled: a paste
+    cancelled while waiting would leave the thread to take the lock later
+    and keep it, with its file open. Polling a non-blocking flock lets a
+    cancellation close the file at once, holding nothing.
+    """
+    import fcntl
+
+    fd = _clipboard_lock_fd(display)
+    try:
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return fd
+            except BlockingIOError:
+                await asyncio.sleep(poll)
+    except BaseException:
+        os.close(fd)
+        raise
 
 
 def _ax_value(v):

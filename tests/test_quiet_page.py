@@ -5,6 +5,7 @@ live proof that the supervisor injects nothing is in test_human_live.py.
 """
 
 import asyncio
+import os
 import json
 import sys
 
@@ -377,3 +378,42 @@ def test_attach_refuses_fetch_on_quiet():
     with pytest.raises(QuietPageRefusal):
         check("Fetch.enable", "q-01")
     check("Network.enable", "q-01")
+
+
+# -- the paste lock ---------------------------------------------------------------------
+
+def test_cancelled_paste_does_not_keep_the_clipboard_lock(tmp_path, monkeypatch):
+    """A paste cancelled while waiting for the display's clipboard lock leaves it free."""
+    import chrome_agent.human.session as session_mod
+    from chrome_agent.human.session import HumanSession
+    from chrome_agent.registry import InstanceInfo
+
+    monkeypatch.setattr(session_mod, "PASTE_LOCK_DIR", str(tmp_path))
+    pasted = []
+
+    async def holding(self, text, env):
+        pasted.append(text)
+    monkeypatch.setattr(HumanSession, "_paste_holding_clipboard", holding)
+    h = HumanSession("d-01")
+    h.info = InstanceInfo(name="d-01", port=1, pid=1, browser_version="x", display=":lock-test")
+
+    def open_fds():
+        return len(os.listdir("/proc/self/fd"))
+
+    async def scenario():
+        other = session_mod._lock_display_clipboard(":lock-test")  # someone else is pasting
+        try:
+            before = open_fds()
+            waiting = asyncio.create_task(h.paste("cancelled"))
+            await asyncio.sleep(0.3)
+            waiting.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiting
+            await asyncio.sleep(0.1)
+            assert open_fds() == before  # the waiting paste's file handle is closed
+        finally:
+            os.close(other)  # the other paste finishes
+        await asyncio.wait_for(h.paste("later"), timeout=2.0)
+
+    asyncio.run(scenario())
+    assert pasted == ["later"]
