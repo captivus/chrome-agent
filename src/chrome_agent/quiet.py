@@ -3,7 +3,8 @@
 A quiet-page instance is driven the way a person drives a browser: real input
 through CDP's Input domain, and reading only what the browser itself knows
 (screenshots, the accessibility tree, layout). Anything a page can notice --
-script run in it, a debugger, an injected script, a changed identity, the
+script run in it, a debugger, an injected script, a changed document, style
+or storage, a changed identity or environment, intercepted requests, the
 tab-order helper extension -- is refused here, for every channel that sends
 commands on the user's behalf (one-shots, ``HumanSession.send``).
 
@@ -12,12 +13,88 @@ There is no override flag. Quiet is quiet.
 
 ALLOWED_RUNTIME = frozenset({"Runtime.getIsolateId"})
 
+# Specific reasons for some refusals (the rest get their domain's reason).
 REFUSED_METHODS = {
     "Page.addScriptToEvaluateOnNewDocument": "it injects a script into every new document",
     "Emulation.setUserAgentOverride": "it changes the browser's identity on a signed-in session",
     "Emulation.setDeviceMetricsOverride": "it changes the browser's identity on a signed-in session",
+    "Network.setUserAgentOverride": "it changes the browser's identity on a signed-in session",
     "DOM.setFileInputFiles": "files are given to a page only through a real file chooser "
                              "(chrome-agent human <instance> choose-file)",
+    "Browser.setPermission": "it changes the permissions the page reads",
+    "Browser.grantPermissions": "it changes the permissions the page reads",
+    "Browser.resetPermissions": "it changes the permissions the page reads",
+}
+
+# Domains whose commands can change the page's document, styles, storage, or
+# what it reads (identity, place, time, network). In these, ONLY the listed
+# read-only commands are allowed: anything else -- including a command a
+# later Chrome adds -- is refused by default. Domains not listed here (Input,
+# Accessibility, Target, DOMSnapshot, Overlay, Browser, ...) are allowed,
+# apart from REFUSED_METHODS and the Runtime/Debugger rules.
+GUARDED = {
+    "DOM": ("it changes the page's document", {
+        "enable", "disable", "getDocument", "getFlattenedDocument", "getNodesForSubtreeByStyle",
+        "getNodeForLocation", "getOuterHTML", "getAttributes", "getBoxModel", "getContentQuads",
+        "getRelayoutBoundary", "getTopLayerElements", "getElementByRelation", "getNodeStackTraces",
+        "getFileInfo", "getDetachedDomNodes", "getFrameOwner", "getContainerForNode",
+        "getQueryingDescendantsForContainer", "getAnchorElement", "describeNode", "querySelector",
+        "querySelectorAll", "requestNode", "requestChildNodes", "resolveNode", "pushNodeByPathToFrontend",
+        "pushNodesByBackendIdsToFrontend", "performSearch", "getSearchResults", "discardSearchResults",
+        "collectClassNamesFromSubtree", "highlightNode", "highlightRect", "hideHighlight",
+    }),
+    "CSS": ("it changes the page's styles", {
+        "enable", "disable", "collectClassNames", "getBackgroundColors", "getComputedStyleForNode",
+        "resolveValues", "getLonghandProperties", "getInlineStylesForNode", "getAnimatedStylesForNode",
+        "getMatchedStylesForNode", "getEnvironmentVariables", "getMediaQueries", "getPlatformFontsForNode",
+        "getStyleSheetText", "getLayersForNode", "getLocationForSelector", "trackComputedStyleUpdatesForNode",
+        "trackComputedStyleUpdates", "takeComputedStyleUpdates", "startRuleUsageTracking",
+        "stopRuleUsageTracking", "takeCoverageDelta",
+    }),
+    "DOMStorage": ("it changes the page's storage", {"enable", "disable", "getDOMStorageItems"}),
+    "IndexedDB": ("it changes the page's storage", {
+        "enable", "disable", "requestData", "getMetadata", "requestDatabase", "requestDatabaseNames",
+    }),
+    "CacheStorage": ("it changes the page's storage", {
+        "requestCacheNames", "requestCachedResponse", "requestEntries",
+    }),
+    "Storage": ("it changes the page's storage or cookies", {
+        "getStorageKeyForFrame", "getStorageKey", "getCookies", "getUsageAndQuota", "getTrustTokens",
+        "getInterestGroupDetails", "getSharedStorageMetadata", "getSharedStorageEntries",
+        "getRelatedWebsiteSets", "getAffectedUrlsForThirdPartyCookieMetadata",
+    }),
+    "Emulation": ("it changes what the page reads about the device, place or time", {
+        "canEmulate", "getOverriddenSensorInformation", "getScreenInfos",
+        # A person's window has focus; on a virtual display it is emulated.
+        "setFocusEmulationEnabled",
+        # Clearing an override puts back what the page would read anyway.
+        "clearDeviceMetricsOverride", "clearGeolocationOverride", "clearDevicePostureOverride",
+        "clearDisplayFeaturesOverride", "clearIdleOverride",
+    }),
+    "Network": ("it changes the requests the page makes or what it receives", {
+        "enable", "disable", "getCookies", "getAllCookies", "getCertificate", "getResponseBody",
+        "getRequestPostData", "searchInResponseBody", "canClearBrowserCache", "canClearBrowserCookies",
+        "canEmulateNetworkConditions", "getSecurityIsolationStatus", "streamResourceContent",
+        "configureDurableMessages", "fetchSchemefulSite",
+    }),
+    # Request interception changes what the page receives: nothing allowed.
+    "Fetch": ("request interception changes what the page receives", set()),
+    "DeviceOrientation": ("it changes what the page reads about the device", {"clearDeviceOrientationOverride"}),
+    "Animation": ("it changes the page's animations", {
+        "enable", "disable", "getCurrentTime", "getPlaybackRate", "resolveAnimation", "releaseAnimations",
+    }),
+    "ServiceWorker": ("it acts on the site's service workers", {"enable", "disable"}),
+    "Page": ("it changes the page's document or what it reads", {
+        "enable", "disable", "bringToFront", "captureScreenshot", "captureSnapshot", "printToPDF",
+        "getFrameTree", "getLayoutMetrics", "getNavigationHistory", "getResourceContent", "getResourceTree",
+        "getAppManifest", "getInstallabilityErrors", "getManifestIcons", "getAppId", "getAdScriptAncestry",
+        "getPermissionsPolicyState", "getOriginTrials", "getAnnotatedPageContent", "searchInResource",
+        # What a person does with the browser's own controls.
+        "navigate", "navigateToHistoryEntry", "reload", "stopLoading", "close", "handleJavaScriptDialog",
+        "setInterceptFileChooserDialog", "setDownloadBehavior", "setLifecycleEventsEnabled",
+        "startScreencast", "stopScreencast", "screencastFrameAck",
+        "clearDeviceMetricsOverride", "clearDeviceOrientationOverride", "clearGeolocationOverride",
+    }),
 }
 
 
@@ -60,7 +137,14 @@ def refusal(method: str, params: dict | None = None) -> str | None:
         return "Runtime runs or watches script in the page, which the page can detect"
     if method.startswith("Debugger."):
         return "a debugger attached to the page is detectable"
-    return REFUSED_METHODS.get(method)
+    if method in REFUSED_METHODS:
+        return REFUSED_METHODS[method]
+    domain, _, name = method.partition(".")
+    if domain in GUARDED:
+        reason, allowed = GUARDED[domain]
+        if name not in allowed:
+            return f"{reason} (in {domain} only read-only commands are allowed)"
+    return None
 
 
 def check(method: str, instance: str, params: dict | None = None) -> None:

@@ -293,3 +293,87 @@ def test_without_an_instance_named_human_it_is_the_subcommand(fake_registry, mon
                         lambda args, target_spec, target_by: seen.append(args))
     assert _main(monkeypatch, "human", "q-01", "key", "Enter") == 0
     assert seen == [["q-01", "key", "Enter"]]
+
+
+# -- methods that change the document, styles, storage or what the page reads -----------
+
+MUTATORS = [
+    "DOM.setAttributeValue", "DOM.setAttributesAsText", "DOM.removeAttribute", "DOM.removeNode",
+    "DOM.moveTo", "DOM.copyTo", "DOM.setNodeName", "DOM.setNodeValue", "DOM.setOuterHTML",
+    "DOM.undo", "DOM.redo", "DOM.markUndoableState", "DOM.focus", "DOM.scrollIntoViewIfNeeded",
+    "DOM.forceShowPopover", "DOM.setInspectedNode", "DOM.insertBefore", "DOM.someFutureMutator",
+    "Page.setDocumentContent", "Page.setBypassCSP", "Page.setFontFamilies", "Page.setFontSizes",
+    "Page.setGeolocationOverride", "Page.setDeviceMetricsOverride", "Page.setTouchEmulationEnabled",
+    "Page.setWebLifecycleState", "Page.createIsolatedWorld", "Page.addScriptToEvaluateOnLoad",
+    "CSS.setStyleTexts", "CSS.setStyleSheetText", "CSS.setRuleSelector", "CSS.setMediaText",
+    "CSS.setKeyframeKey", "CSS.setEffectivePropertyValueForNode", "CSS.addRule", "CSS.createStyleSheet",
+    "CSS.forcePseudoState", "CSS.forceStartingStyle", "CSS.setLocalFontsEnabled",
+    "DOMStorage.setDOMStorageItem", "DOMStorage.removeDOMStorageItem", "DOMStorage.clear",
+    "IndexedDB.deleteDatabase", "IndexedDB.clearObjectStore", "IndexedDB.deleteObjectStoreEntries",
+    "CacheStorage.deleteCache", "CacheStorage.deleteEntry",
+    "Storage.clearDataForOrigin", "Storage.clearDataForStorageKey", "Storage.clearCookies",
+    "Storage.setCookies", "Storage.overrideQuotaForOrigin", "Storage.setSharedStorageEntry",
+    "Storage.deleteSharedStorageEntry", "Storage.clearSharedStorageEntries", "Storage.deleteStorageBucket",
+    "Storage.clearTrustTokens",
+    "Emulation.setGeolocationOverride", "Emulation.setTimezoneOverride", "Emulation.setLocaleOverride",
+    "Emulation.setCPUThrottlingRate", "Emulation.setTouchEmulationEnabled", "Emulation.setEmitTouchEventsForMouse",
+    "Emulation.setEmulatedMedia", "Emulation.setDevicePostureOverride", "Emulation.setNavigatorOverrides",
+    "Emulation.setHardwareConcurrencyOverride", "Emulation.setScriptExecutionDisabled",
+    "Emulation.setVirtualTimePolicy", "Emulation.setIdleOverride", "Emulation.setSensorOverrideReadings",
+    "Emulation.setAutomationOverride", "Emulation.setDocumentCookieDisabled",
+    "Network.setUserAgentOverride", "Network.setExtraHTTPHeaders", "Network.setCookie", "Network.setCookies",
+    "Network.deleteCookies", "Network.clearBrowserCookies", "Network.clearBrowserCache",
+    "Network.emulateNetworkConditions", "Network.setBlockedURLs", "Network.setRequestInterception",
+    "Network.setCacheDisabled", "Network.replayXHR", "Network.overrideNetworkState",
+    "Fetch.enable", "Fetch.fulfillRequest", "Fetch.continueRequest", "Fetch.failRequest", "Fetch.disable",
+    "DeviceOrientation.setDeviceOrientationOverride",
+    "Animation.setPaused", "Animation.setPlaybackRate", "Animation.seekAnimations", "Animation.setTiming",
+    "ServiceWorker.deliverPushMessage", "ServiceWorker.unregister",
+    "Browser.setPermission", "Browser.grantPermissions", "Browser.resetPermissions",
+]
+READERS = [
+    "DOM.enable", "DOM.getDocument", "DOM.getFlattenedDocument", "DOM.describeNode", "DOM.getBoxModel",
+    "DOM.getContentQuads", "DOM.querySelector", "DOM.querySelectorAll", "DOM.getOuterHTML", "DOM.getAttributes",
+    "DOM.getNodeForLocation", "DOM.requestChildNodes", "DOM.resolveNode", "DOM.pushNodesByBackendIdsToFrontend",
+    "DOM.performSearch", "DOM.getSearchResults",
+    "CSS.enable", "CSS.getComputedStyleForNode", "CSS.getMatchedStylesForNode", "CSS.getStyleSheetText",
+    "DOMStorage.getDOMStorageItems", "IndexedDB.requestDatabaseNames", "IndexedDB.requestData",
+    "CacheStorage.requestCacheNames", "Storage.getCookies", "Storage.getUsageAndQuota",
+    "Emulation.setFocusEmulationEnabled", "Emulation.canEmulate", "Emulation.clearDeviceMetricsOverride",
+    "Network.enable", "Network.getResponseBody", "Network.getCookies",
+    "Page.enable", "Page.navigate", "Page.reload", "Page.captureScreenshot", "Page.getLayoutMetrics",
+    "Page.getFrameTree", "Page.bringToFront", "Page.setInterceptFileChooserDialog", "Page.handleJavaScriptDialog",
+    "Accessibility.getFullAXTree", "Accessibility.queryAXTree", "Accessibility.someFutureReader",
+    "Target.getTargetInfo", "Input.dispatchMouseEvent", "Input.dispatchKeyEvent", "Input.insertText",
+    "Overlay.highlightNode", "DOMSnapshot.captureSnapshot", "Browser.getVersion", "Animation.getCurrentTime",
+]
+
+
+@pytest.mark.parametrize("method", MUTATORS)
+def test_mutators_are_refused(method):
+    assert refusal(method, {}), method
+
+
+@pytest.mark.parametrize("method", READERS)
+def test_readers_are_allowed(method):
+    assert refusal(method, {}) is None, method
+
+
+def test_one_shot_refuses_a_mutator_but_default_instance_is_unaffected(fake_registry, monkeypatch, capsys):
+    reached = []
+
+    def fake_ws(*a, **k):
+        reached.append(1)
+        raise ConnectionError("No browser listening")
+    monkeypatch.setattr("chrome_agent.cdp_client.get_ws_url", fake_ws)
+    assert _main(monkeypatch, "q-01", "DOM.setOuterHTML", '{"nodeId":1,"outerHTML":"<b>x</b>"}') == 1
+    assert "--quiet-page" in capsys.readouterr().err and reached == []
+    assert _main(monkeypatch, "d-01", "DOM.setOuterHTML", '{"nodeId":1,"outerHTML":"<b>x</b>"}') == 1
+    err = capsys.readouterr().err
+    assert "quiet" not in err and "No browser listening" in err and reached == [1]
+
+
+def test_attach_refuses_fetch_on_quiet():
+    with pytest.raises(QuietPageRefusal):
+        check("Fetch.enable", "q-01")
+    check("Network.enable", "q-01")
