@@ -730,9 +730,10 @@ def _run_stop(args: list[str], target_spec: str | None, target_by: str | None) -
         async def _resolve():
             browser_ws = get_ws_url(port=info.port, target_type="browser")
             async with CDPClient(ws_url=browser_ws) as cdp:
-                return await resolve_page_target(
-                    cdp, target_spec, target_by, quiet=instance_name if info.quiet_page else None,
-                )
+                # The quiet keyword only for a quiet-page instance: a default
+                # instance resolves exactly as before.
+                quiet = {"quiet": instance_name} if info.quiet_page else {}
+                return await resolve_page_target(cdp, target_spec, target_by, **quiet)
 
         import asyncio
         try:
@@ -1425,7 +1426,8 @@ async def _run_cdp_one_shot(
             from .attach import resolve_page_target
             from .errors import NoPageError
             try:
-                target_id = await resolve_page_target(cdp, target_spec, target_by, quiet=quiet_name)
+                quiet = {"quiet": quiet_name} if quiet_name else {}
+                target_id = await resolve_page_target(cdp, target_spec, target_by, **quiet)
             except NoPageError:
                 print("Error: no page targets in browser", file=sys.stderr)
                 sys.exit(1)

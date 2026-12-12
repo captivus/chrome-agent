@@ -309,9 +309,8 @@ async def run_attach(
     try:
         # Phase 3: Resolve page target
         try:
-            target_id = await resolve_page_target(
-                cdp, target_spec, target_by, quiet=instance_name if info.quiet_page else None,
-            )
+            quiet = {"quiet": instance_name} if info.quiet_page else {}
+            target_id = await resolve_page_target(cdp, target_spec, target_by, **quiet)
         except NoPageError:
             raise NoPageError(f"No page targets in instance '{instance_name}'") from None
 
