@@ -359,3 +359,63 @@ def test_no_key_is_pressed_while_it_is_still_down(wpm):
                     held.add(a.code)
                 elif a.kind == "up":
                     held.discard(a.code)
+
+
+# -- idle drift reads as resting, not scribbling ------------------------------------------
+
+def _bursts(steps, gap=0.3):
+    """Split drift steps into movements: a step after a wait of more than ``gap`` s starts one."""
+    bursts = []
+    for x, y, dt in steps:
+        if not bursts or dt > gap:
+            bursts.append([])
+        bursts[-1].append((x, y, dt))
+    return bursts
+
+
+def _idle_stats(seed, seconds=60.0, start=(800.0, 500.0)):
+    steps = motion.idle_drift(start, seconds, random.Random(seed), viewport=(1600, 1000))
+    bursts = _bursts(steps)
+    moving = sum(dt for b in bursts for _, _, dt in b[1:]) + sum(min(b[0][2], 0.02) for b in bursts)
+    length, prev = 0.0, start
+    for x, y, _ in steps:
+        length += math.hypot(x - prev[0], y - prev[1])
+        prev = (x, y)
+    angles, prev = [], start
+    for b in bursts:
+        end = b[-1][:2]
+        if math.hypot(end[0] - prev[0], end[1] - prev[1]) >= 2:
+            angles.append(math.atan2(end[1] - prev[1], end[0] - prev[0]))
+        prev = end
+    turns = [abs((b - a + math.pi) % (2 * math.pi) - math.pi) for a, b in zip(angles, angles[1:])]
+    return steps, bursts, moving, length, turns
+
+
+def test_idle_drift_is_mostly_still_with_few_small_drifts():
+    counts, lengths, still = [], [], []
+    for seed in range(300):
+        steps, bursts, moving, length, _ = _idle_stats(seed)
+        assert sum(s[2] for s in steps) <= 60.0
+        assert all(0 <= x <= 1599 and 0 <= y <= 999 for x, y, _ in steps)
+        counts.append(len(bursts))
+        lengths.append(length)
+        still.append(1 - moving / 60.0)
+    assert statistics.median(counts) <= 8
+    assert statistics.median(lengths) <= 150 and max(lengths) <= 700
+    assert min(still) >= 0.8
+
+
+def test_short_pauses_usually_have_no_drift():
+    empty = sum(1 for seed in range(300)
+                if not motion.idle_drift((800, 500), 1.4, random.Random(seed), viewport=(1600, 1000)))
+    assert empty >= 0.8 * 300
+
+
+def test_successive_drift_directions_are_correlated():
+    turns = []
+    for seed in range(300):
+        turns += _idle_stats(seed)[4]
+    assert len(turns) > 200
+    # Independent random directions turn by 90 degrees on average.
+    assert statistics.mean(turns) < math.radians(45)
+    assert statistics.median(turns) < math.radians(40)

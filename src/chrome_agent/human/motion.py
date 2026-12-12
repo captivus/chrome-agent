@@ -507,27 +507,46 @@ def idle_drift(
     *,
     viewport: tuple[float, float] | None = None,
 ) -> list[PathStep]:
-    """Small, slow pointer moves made while looking at the screen.
+    """The pointer while a person looks at the screen: mostly at rest.
 
-    Still spells of 0.4-2.0 s broken by short drifts of 2-25 px. The steps'
-    total time never exceeds ``seconds``; the caller waits out the rest.
+    Rest spells of 2-9 s with no movement at all; about one spell in three
+    ends in a drift. A drift is small (3-15 px), or now and then (about one
+    in eight) a lazy repositioning of 30-120 px, and heads near the way the
+    last one went (within +-50 degrees), so drifts read as a slow slide
+    rather than a jitter. A pause shorter than a rest spell has no drift.
+    The steps' total time never exceeds ``seconds``; the caller waits out
+    the rest.
     """
     out: list[PathStep] = []
     cur = (float(pos[0]), float(pos[1]))
-    used = 0.0
+    used = 0.0      # time accounted for, including rests not yet in ``out``
+    carried = 0.0   # rest time not yet attached to a step
+    heading = rng.uniform(0, 2 * math.pi)
     while True:
-        wait = rng.uniform(0.4, 2.0)
-        dist = rng.uniform(2, 25)
-        angle = rng.uniform(0, 2 * math.pi)
-        dest = _clamp((round(cur[0] + dist * math.cos(angle)), round(cur[1] + dist * math.sin(angle))), viewport)
-        path = pointer_path(cur, dest, target_w=40.0, rng=rng, viewport=viewport)
+        rest = rng.uniform(2.0, 9.0)
+        if used + rest > seconds:
+            return out
+        used += rest
+        carried += rest
+        if rng.random() >= 1 / 3:
+            continue  # this spell ends without moving
+        heading += math.radians(rng.uniform(-50, 50))
+        long = rng.random() < 1 / 8
+        dist = rng.uniform(30, 120) if long else rng.uniform(3, 15)
+        dest = _clamp((round(cur[0] + dist * math.cos(heading)),
+                       round(cur[1] + dist * math.sin(heading))), viewport)
+        if math.hypot(dest[0] - cur[0], dest[1] - cur[1]) < 1:
+            heading += math.pi  # at an edge: turn back next time
+            continue
+        path = pointer_path(cur, dest, target_w=80.0 if long else 40.0, rng=rng, viewport=viewport)
         # A drift is lazier than an aimed move.
         path = [(x, y, dt * 1.6) for x, y, dt in path]
-        x, y, dt = path[0]
-        path[0] = (x, y, dt + wait)
         span = sum(p[2] for p in path)
         if used + span > seconds:
             return out
+        x, y, dt = path[0]
+        path[0] = (x, y, dt + carried)
         out.extend(path)
         used += span
+        carried = 0.0
         cur = dest
