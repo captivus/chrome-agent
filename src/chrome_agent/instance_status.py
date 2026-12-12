@@ -69,6 +69,9 @@ class InstanceStatus:
     yours: bool = False
     # A passive overview left the browser's debugging port alone.
     targets_skipped: bool = False
+    # Launched with --quiet-page: status reads its tabs from /json only, never
+    # loading the tab-order extension or running script in its pages.
+    quiet_page: bool = False
 
     @property
     def orphaned(self) -> bool:
@@ -300,9 +303,11 @@ def get_instance_status(
             owner_alive=owner_alive(info.owner) if info.owner else None,
             yours=yours,
             targets_skipped=targets_skipped,
+            quiet_page=info.quiet_page,
         ))
 
-    inspected = [s for s in results if s.alive and not s.targets_skipped]
+    # A quiet-page browser is only read from /json (no extension, no script).
+    inspected = [s for s in results if s.alive and not s.targets_skipped and not s.quiet_page]
     if order_tabs:
         ordered = order_targets({s.port: s.targets for s in inspected})
         for status in inspected:
@@ -378,11 +383,15 @@ def format_status_text(statuses: list[InstanceStatus]) -> str:
             header += f"  [{label}]"
         if status.alive:
             header += f"  {owner_label(status)}"
+        if status.quiet_page:
+            header += "  quiet-page"
         lines.append(header)
 
         if status.targets_skipped:
             lines.append("  (tab details skipped: all-instance status only connects to verified browsers you own)")
-        if status.alive and len(status.targets) > 1 and not status.tab_order:
+        if status.alive and status.quiet_page and len(status.targets) > 1:
+            lines.append("  (quiet-page: tabs are numbered by target id; select them by --target-id or --url)")
+        elif status.alive and len(status.targets) > 1 and not status.tab_order:
             lines.append("  (tab order unavailable: tabs are numbered by target id, not position)")
         if status.alive and status.targets:
             previous_window = status.targets[0].window
@@ -477,5 +486,7 @@ def format_status_json(statuses: list[InstanceStatus]) -> str:
             "hidden_windows": hidden_windows(status),
             "warnings": visibility_warnings(status),
         }
+        if status.quiet_page:
+            entry["quiet_page"] = True
         data.append(entry)
     return json.dumps(data, indent=2)

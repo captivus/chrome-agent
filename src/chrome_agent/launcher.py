@@ -138,6 +138,7 @@ async def launch_browser(
     owner: dict | None = None,
     audio: str = "silent",
     mic: str = "silent",
+    quiet_page: bool = False,
 ) -> InstanceInfo:
     """Launch Chrome with CDP enabled and register as a named instance.
 
@@ -167,6 +168,10 @@ async def launch_browser(
     default) gives it a silent microphone, "real" the user's default input
     (see audio.py). Neither is recorded for a restore: a restored or moved
     browser is silent unless its restore asks otherwise.
+    ``quiet_page`` leaves every page untouched: no border, badge or title
+    prefix (it implies ``window_border=False``), and the instance is recorded
+    as ``quiet_page`` so one-shots refuse page-observable commands (quiet.py).
+    It is kept in the launch record, so save/restore keeps it.
 
     Returns InstanceInfo with name, port, pid, browser_version, user_data_dir.
 
@@ -279,7 +284,7 @@ async def launch_browser(
         # Chrome flags beyond the fixed base (fingerprint flags resolved, so a
         # moved or edited fingerprint file cannot change a restore), the env it
         # set, and whether the border was drawn.
-        draw_border = window_border and fp_profile is None
+        draw_border = window_border and fp_profile is None and not quiet_page
         launch_record = {
             "headless": headless,
             # Fingerprint flags first: a restore passes these back as its
@@ -288,6 +293,8 @@ async def launch_browser(
             "env": {"TZ": env["TZ"]} if fp_profile is not None else dict(env_overrides or {}),
             "window_border": draw_border,
         }
+        if quiet_page:
+            launch_record["quiet_page"] = True
 
         if virtual_display is not None:
             env["DISPLAY"] = virtual_display
@@ -384,7 +391,7 @@ async def launch_browser(
             process=process, status=status, port=port, session_dir=session_dir, registry_path=registry_path,
             pid_start=pid_start, instance_name=instance_name, launch_record=launch_record, owner=owner,
             working_dir=working_dir, env=env, headless=headless, pin_to_desktop=pin_to_desktop, desktop=desktop,
-            draw_border=draw_border)
+            draw_border=draw_border, quiet_page=quiet_page)
     except BaseException:
         guard.abandon()
         raise
@@ -394,7 +401,7 @@ async def launch_browser(
 
 async def _register_and_hand_over(*, process, status, port, session_dir, registry_path, pid_start, instance_name,
                                   launch_record, owner, working_dir, env, headless, pin_to_desktop, desktop,
-                                  draw_border):
+                                  draw_border, quiet_page=False):
     # Phase 6: Pin to desktop (Linux/X11, best-effort)
     # (Not for a browser sent to another display -- a restored one on a
     # virtual display -- which has no place on this display's desktops.)
@@ -416,6 +423,8 @@ async def _register_and_hand_over(*, process, status, port, session_dir, registr
         name_override=instance_name,
         launch=launch_record,
         owner=owner,
+        display=env.get("DISPLAY") if not headless else None,
+        quiet_page=quiet_page,
     )
     instance_info.display = env.get("DISPLAY") if not headless else None
 

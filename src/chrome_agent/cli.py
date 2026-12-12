@@ -19,7 +19,7 @@ from .audio import AUDIO_CHOICES, MIC_CHOICES, describe as describe_audio
 # Operational commands -- checked first during routing
 OPERATIONAL_COMMANDS = {
     "launch", "status", "attach", "help", "cleanup", "stop", "guide", "completions",
-    "save", "restore", "snapshots", "keep", "move",
+    "save", "restore", "snapshots", "keep", "move", "human",
 }
 
 DISPLAY_CHOICES = ("virtual", "desktop")
@@ -261,7 +261,8 @@ def _print_static_usage() -> None:
     print("Operational commands:")
     print("  launch [--display virtual|desktop] [--keep] [--headless] [--port PORT]")
     print("         [--audio silent|speakers] [--mic silent|real]")
-    print("         [--fingerprint PATH] [--no-window-border] [-- CHROME_ARGS]       Launch Chrome")
+    print("         [--fingerprint PATH] [--no-window-border] [--quiet-page]")
+    print("         [-- CHROME_ARGS]                                       Launch Chrome")
     print("  status [<instance>]                                    List instances: display, owner, tabs")
     print("  status --unregistered                                  List chrome-agent browsers missing from the registry")
     print("  attach <instance> [+Event ...] [TARGET]                Attach for events")
@@ -279,6 +280,8 @@ def _print_static_usage() -> None:
     print("  restore ... [--display virtual|desktop] [--keep]       From an agent: virtual display, owned (as launch)")
     print("  restore ... [--audio speakers] [--mic real]            Sound as for launch (silent by default)")
     print("  snapshots [list|show|rm|export-key|import-key]         Manage saved snapshots")
+    print("  human <instance> <action> ... [--seed N] [--record FILE]   Act as a person: real input,")
+    print("         human timing (move, click, scroll, type, paste, choose-file, key, read, ...)")
     print("  guide [--path]                                         Print this tool's agent guide")
     print("  completions <zsh|instances|methods|events> [<instance>]  Shell completion and its data")
     print()
@@ -387,6 +390,7 @@ async def _run_launch(args: list[str]) -> None:
     headless = False
     port_override = None
     window_border = True
+    quiet_page = False
     display = None
     keep = False
     audio = mic = "silent"
@@ -418,6 +422,13 @@ async def _run_launch(args: list[str]) -> None:
         elif args[i] == "--no-window-border":
             window_border = False
             i += 1
+        elif args[i] == "--quiet-page":
+            # Implies --no-window-border; recorded so one-shots refuse
+            # page-observable commands (quiet.py). There is no way to allow
+            # page script on a quiet-page instance.
+            quiet_page = True
+            window_border = False
+            i += 1
         elif args[i] == "--port" and i + 1 < len(args):
             try:
                 port_override = int(args[i + 1])
@@ -443,6 +454,7 @@ async def _run_launch(args: list[str]) -> None:
             owner=owner,
             audio=audio,
             mic=mic,
+            quiet_page=quiet_page,
         )
     except (BrowserNotFoundError, RuntimeError, TimeoutError) as exc:  # incl. VirtualDisplayError
         print(f"Error: {exc}", file=sys.stderr)
@@ -462,8 +474,10 @@ async def _run_launch(args: list[str]) -> None:
         print(f"  Display: {where}")
         print(f"  Audio:   {describe_audio(audio, mic)}")
         print(f"  Owner:   {describe(owner) + ' (stopped when it exits)' if owner else 'none -- runs until stopped'}")
+        if quiet_page:
+            print("  Quiet:   page untouched (no border/title/script); page script refused")
     else:
-        print(json.dumps({
+        report = {
             "name": result.name,
             "port": result.port,
             "pid": result.pid,
@@ -475,7 +489,10 @@ async def _run_launch(args: list[str]) -> None:
                 k: v for k, v in owner.items() if k in ("kind", "pid", "session")
             },
             "audio": {"output": audio, "mic": mic},
-        }))
+        }
+        if quiet_page:
+            report["quiet_page"] = True
+        print(json.dumps(report))
 
 
 def _run_status(args: list[str]) -> None:
@@ -713,7 +730,9 @@ def _run_stop(args: list[str], target_spec: str | None, target_by: str | None) -
         async def _resolve():
             browser_ws = get_ws_url(port=info.port, target_type="browser")
             async with CDPClient(ws_url=browser_ws) as cdp:
-                return await resolve_page_target(cdp, target_spec, target_by)
+                return await resolve_page_target(
+                    cdp, target_spec, target_by, quiet=instance_name if info.quiet_page else None,
+                )
 
         import asyncio
         try:
@@ -1352,6 +1371,7 @@ async def _run_cdp_one_shot(
             print(f"Error: {exc}", file=sys.stderr)
             sys.exit(1)
         port = info.port
+        quiet_name = resolved if info.quiet_page else None
     else:
         # Default instance resolution: auto-select single live instance
         from .registry import enumerate_instances
@@ -1365,6 +1385,20 @@ async def _run_cdp_one_shot(
             print(f"Error: multiple instances running. Specify one: {names}", file=sys.stderr)
             sys.exit(1)
         port = live[0].port
+        quiet_name = live[0].name if live[0].quiet_page else None
+
+    # A --quiet-page instance: refuse what a page could notice, before any
+    # connection is made (quiet.py).
+    if quiet_name is not None:
+        from .attach import _uses_numbers
+        from .quiet import QuietPageRefusal, check, tab_number_refusal
+        try:
+            check(method, quiet_name)
+            if target_spec is not None and _uses_numbers(target_spec, target_by):
+                raise QuietPageRefusal(tab_number_refusal(quiet_name))
+        except QuietPageRefusal as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            sys.exit(1)
 
     # Parse params
     params = None
@@ -1391,7 +1425,7 @@ async def _run_cdp_one_shot(
             from .attach import resolve_page_target
             from .errors import NoPageError
             try:
-                target_id = await resolve_page_target(cdp, target_spec, target_by)
+                target_id = await resolve_page_target(cdp, target_spec, target_by, quiet=quiet_name)
             except NoPageError:
                 print("Error: no page targets in browser", file=sys.stderr)
                 sys.exit(1)
@@ -1475,6 +1509,9 @@ def main() -> None:
             _run_keep(args=rest)
         elif command == "move":
             _run_move(args=rest)
+        elif command == "human":
+            from .human.cli import run_human
+            run_human(args=rest, target_spec=target_spec, target_by=target_by)
         return
 
     # Disambiguate "instance name" vs "bare Domain.method":

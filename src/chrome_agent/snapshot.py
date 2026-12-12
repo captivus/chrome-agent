@@ -398,8 +398,14 @@ def _strip_marker(title: str, name: str) -> str:
     return title[len(prefix):].lstrip() if title.startswith(prefix) else title
 
 
-async def _capture_live(port: int, name: str) -> dict:
-    """Windows, tabs (in window order, with the active one marked) and cookies."""
+async def _capture_live(port: int, name: str, quiet: bool = False) -> dict:
+    """Windows, tabs (in window order, with the active one marked) and cookies.
+
+    ``quiet`` (a --quiet-page instance) touches no page: the active tab is not
+    asked for its visibility (that runs script in the page) and the tab-order
+    extension is not loaded, so tabs keep CDP's order and each window's first
+    tab is marked active.
+    """
     from .cdp_client import CDPClient, get_ws_url
     from .taborder import sort_key, tab_positions
 
@@ -422,7 +428,10 @@ async def _capture_live(port: int, name: str) -> dict:
             window = windows.setdefault(window_id, {
                 "windowId": window_id, "bounds": bounds, "tabs": [],
             })
-            active = await _is_visible(cdp, target["targetId"])
+            if quiet:
+                active = not any(tab["active"] for tab in window["tabs"])
+            else:
+                active = await _is_visible(cdp, target["targetId"])
             if active:
                 # The X window's title is this tab's raw title; used to pair
                 # windows with desktops, not stored.
@@ -436,7 +445,7 @@ async def _capture_live(port: int, name: str) -> dict:
         cookies = (await cdp.send(method="Storage.getCookies")).get("cookies", [])
         # CDP lists pages in no particular order; restore reopens tabs in the
         # order saved here, so put each window's tabs in their on-screen order.
-        positions = await tab_positions(cdp)
+        positions = None if quiet else await tab_positions(cdp)
         for window in windows.values():
             window["tabs"].sort(key=lambda tab: sort_key(positions, tab["targetId"]))
 
@@ -809,7 +818,7 @@ def save_instance(
     from .registry import REGISTRY_PATH, _load_registry, _registry_lock, _save_registry
 
     key = get_key(create=True)
-    live = asyncio.run(_capture_live(plan.port, plan.name))
+    live = asyncio.run(_capture_live(plan.port, plan.name, quiet=bool(plan.launch.get("quiet_page"))))
     on_virtual = "virtual_display" in plan.launch
     desktop_map = {} if on_virtual else _capture_desktops(plan.pid, live["windows"])
     subscriptions = _capture_subscriptions(plan.name, live["windows"], live["tab_order"])
@@ -1283,6 +1292,7 @@ def restore_version(
         working_dir=working_dir,
         extra_args=extra_args,
         window_border=launch.get("window_border", True),
+        quiet_page=bool(launch.get("quiet_page")),
         profile_dir=None if override else profile_dir,
         instance_name=name,
         desktop=target_desktop,

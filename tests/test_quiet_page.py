@@ -1,0 +1,208 @@
+"""--quiet-page: refusals, launch pass-through, and default instances unchanged.
+
+These need no browser: refusals happen before any connection is made. The
+live proof that the supervisor injects nothing is in test_human_live.py.
+"""
+
+import asyncio
+import json
+import sys
+
+import pytest
+
+import chrome_agent.registry as registry
+from chrome_agent import cli
+from chrome_agent.quiet import QuietPageRefusal, check, refusal
+
+
+REFUSED = [
+    "Runtime.evaluate", "Runtime.enable", "Runtime.callFunctionOn", "Runtime.addBinding",
+    "Debugger.enable", "Debugger.pause", "Page.addScriptToEvaluateOnNewDocument",
+    "Emulation.setUserAgentOverride", "Emulation.setDeviceMetricsOverride", "DOM.setFileInputFiles",
+]
+ALLOWED = [
+    "Runtime.getIsolateId", "Page.captureScreenshot", "Page.navigate", "Page.getLayoutMetrics",
+    "Accessibility.getFullAXTree", "DOM.getBoxModel", "Input.dispatchMouseEvent", "Emulation.setFocusEmulationEnabled",
+]
+
+
+@pytest.mark.parametrize("method", REFUSED)
+def test_refused_methods(method):
+    assert refusal(method)
+    with pytest.raises(QuietPageRefusal, match="--quiet-page"):
+        check(method, "inst")
+
+
+@pytest.mark.parametrize("method", ALLOWED)
+def test_allowed_methods(method):
+    assert refusal(method) is None
+    check(method, "inst")
+
+
+def _write_registry(path, **entries):
+    path.write_text(json.dumps(entries))
+
+
+@pytest.fixture
+def fake_registry(tmp_path, monkeypatch):
+    """A registry with one quiet and one default entry (nothing listening)."""
+    reg = tmp_path / "registry.json"
+    base = {"port": 1, "pid": 999999999, "browser_version": "x", "user_data_dir": str(tmp_path / "p")}
+    _write_registry(reg, **{"q-01": {**base, "quiet_page": True}, "d-01": dict(base)})
+    monkeypatch.setattr(registry, "REGISTRY_PATH", str(reg))
+    return reg
+
+
+def _main(monkeypatch, *argv):
+    monkeypatch.setattr(sys, "argv", ["chrome-agent", *argv])
+    try:
+        cli.main()
+        return 0
+    except SystemExit as exc:
+        return exc.code or 0
+
+
+@pytest.mark.parametrize("method", REFUSED)
+def test_one_shot_refuses_on_quiet_instance(fake_registry, monkeypatch, capsys, method):
+    connected = []
+    monkeypatch.setattr("chrome_agent.cdp_client.get_ws_url", lambda *a, **k: connected.append(1) or "ws://x")
+    assert _main(monkeypatch, "q-01", method, "{}") == 1
+    err = capsys.readouterr().err
+    assert "q-01 was launched with --quiet-page" in err and method in err
+    assert connected == []
+
+
+def test_one_shot_refuses_tab_numbers_on_quiet_instance(fake_registry, monkeypatch, capsys):
+    for flags in (["--target", "2"], ["--target-index", "1"]):
+        assert _main(monkeypatch, "q-01", *flags, "Page.getLayoutMetrics") == 1
+        assert "cannot be chosen by number" in capsys.readouterr().err
+
+
+def test_one_shot_default_instance_unchanged(fake_registry, monkeypatch, capsys):
+    """A default instance is not refused: it goes on to connect (and fails, nothing listens)."""
+    reached = []
+
+    def fake_ws(*a, **k):
+        reached.append(1)
+        raise ConnectionError("No browser listening")
+    monkeypatch.setattr("chrome_agent.cdp_client.get_ws_url", fake_ws)
+    assert _main(monkeypatch, "d-01", "Runtime.evaluate", '{"expression":"1"}') == 1
+    err = capsys.readouterr().err
+    assert "quiet" not in err and "No browser listening" in err
+    assert reached == [1]
+
+
+def test_auto_selected_quiet_instance_is_refused(tmp_path, monkeypatch, capsys):
+    from chrome_agent.registry import InstanceInfo
+    live = InstanceInfo(name="only-01", port=1, pid=1, browser_version="x", quiet_page=True)
+    monkeypatch.setattr("chrome_agent.registry.enumerate_instances", lambda *a, **k: [live])
+    assert _main(monkeypatch, "Runtime.evaluate", '{"expression":"1"}') == 1
+    assert "only-01 was launched with --quiet-page" in capsys.readouterr().err
+
+
+def test_launch_passes_quiet_page_through(monkeypatch, capsys):
+    seen = {}
+
+    async def fake_launch(**kwargs):
+        seen.update(kwargs)
+        from chrome_agent.registry import InstanceInfo
+        return InstanceInfo(name="n-01", port=9999, pid=1, browser_version="x", display=":99")
+    monkeypatch.setattr("chrome_agent.launcher.launch_browser", fake_launch)
+    monkeypatch.setattr(cli, "_default_display", lambda: "virtual")
+    asyncio.run(cli._run_launch(args=["--quiet-page"]))
+    assert seen["quiet_page"] is True and seen["window_border"] is False
+    assert json.loads(capsys.readouterr().out)["quiet_page"] is True
+
+    seen.clear()
+    asyncio.run(cli._run_launch(args=[]))
+    assert seen["quiet_page"] is False and seen["window_border"] is True
+    assert "quiet_page" not in json.loads(capsys.readouterr().out)
+
+
+def test_no_allow_page_script_flag(monkeypatch, capsys):
+    with pytest.raises(SystemExit):
+        asyncio.run(cli._run_launch(args=["--quiet-page", "--allow-page-script"]))
+    assert "unknown launch option: --allow-page-script" in capsys.readouterr().err
+
+
+def test_launch_record_and_supervisor_for_quiet_page(monkeypatch, tmp_path):
+    """launch_browser records quiet_page and starts the supervisor with no border."""
+    import chrome_agent.launcher as launcher
+    import chrome_agent.supervisor as supervisor
+
+    spawned = {}
+    monkeypatch.setattr(supervisor, "spawn_supervisor", lambda **kw: spawned.update(kw))
+    monkeypatch.setattr(launcher, "_move_to_launching_desktop", lambda **kw: asyncio.sleep(0))
+    reg = str(tmp_path / "registry.json")
+
+    class Status:
+        browser_version = "Chrome/1"
+
+    info = asyncio.run(launcher._register_and_hand_over(
+        process=type("P", (), {"pid": 4242})(), status=Status(), port=9555, session_dir=str(tmp_path / "s"),
+        registry_path=reg, pid_start=None, instance_name="q-02",
+        launch_record={"headless": False, "chrome_args": [], "env": {}, "window_border": False, "quiet_page": True},
+        owner=None, working_dir=str(tmp_path), env={"DISPLAY": ":77"}, headless=False, pin_to_desktop=False,
+        desktop=None, draw_border=False, quiet_page=True,
+    ))
+    assert spawned["draw_border"] is False
+    entry = json.loads(open(reg).read())["q-02"]
+    assert entry["quiet_page"] is True and entry["display"] == ":77"
+    assert entry["launch"]["quiet_page"] is True
+    assert info.quiet_page and info.display == ":77"
+
+
+def test_restore_keeps_quiet_page(monkeypatch):
+    """restore_version passes the recorded quiet_page back to launch_browser."""
+    import inspect
+
+    import chrome_agent.snapshot as snapshot
+    source = inspect.getsource(snapshot.restore_version)
+    assert 'quiet_page=bool(launch.get("quiet_page"))' in source
+
+
+def test_save_of_quiet_instance_touches_no_page(monkeypatch):
+    """_capture_live(quiet=True) neither evaluates in pages nor loads the tab-order extension."""
+    import chrome_agent.snapshot as snapshot
+
+    sent = []
+
+    class FakeCDP:
+        def __init__(self, ws_url):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            pass
+
+        async def send(self, method, params=None, session_id=None):
+            sent.append(method)
+            if method == "Target.getTargets":
+                return {"targetInfos": [
+                    {"type": "page", "targetId": "A", "url": "https://a.test/", "title": "a"},
+                    {"type": "page", "targetId": "B", "url": "https://b.test/", "title": "b"},
+                ]}
+            if method == "Browser.getWindowForTarget":
+                return {"windowId": 1, "bounds": {}}
+            if method == "Storage.getCookies":
+                return {"cookies": []}
+            raise AssertionError(f"unexpected {method}")
+
+    monkeypatch.setattr("chrome_agent.cdp_client.CDPClient", FakeCDP)
+    monkeypatch.setattr("chrome_agent.cdp_client.get_ws_url", lambda **k: "ws://x")
+    live = asyncio.run(snapshot._capture_live(1, "q", quiet=True))
+    assert not any(m.startswith(("Runtime.", "Extensions.", "Target.attachToTarget")) for m in sent)
+    tabs = live["windows"][0]["tabs"]
+    assert [t["active"] for t in tabs] == [True, False]
+
+
+def test_status_text_marks_quiet_page():
+    from chrome_agent.instance_status import InstanceStatus, PageTarget, format_status_text
+    status = InstanceStatus(name="q-01", port=1, alive=True, quiet_page=True, targets=[
+        PageTarget(target_id="A" * 32, short_id="AAAAAAAA", index=1, url="u", title="t"),
+        PageTarget(target_id="B" * 32, short_id="BBBBBBBB", index=2, url="u", title="t"),
+    ])
+    text = format_status_text([status])
+    assert "quiet-page" in text and "--target-id" in text

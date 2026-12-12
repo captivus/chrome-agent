@@ -233,7 +233,9 @@ def _uses_numbers(target_spec: str | None, target_by: str | None) -> bool:
     return target_by in (None, "auto") and _reads_as_index(target_spec)
 
 
-async def resolve_page_target(cdp, target_spec: str | None, target_by: str | None) -> str:
+async def resolve_page_target(
+    cdp, target_spec: str | None, target_by: str | None, *, quiet: str | None = None,
+) -> str:
     """Resolve a target spec against a live browser; returns the targetId.
 
     Tab numbers follow on-screen order (see taborder.numbered_pages). Reading
@@ -241,9 +243,22 @@ async def resolve_page_target(cdp, target_spec: str | None, target_by: str | Non
     it fails, when the order is read after all so the error lists the tabs
     with the numbers ``status`` shows.
 
+    ``quiet`` is the instance name of a --quiet-page browser: its tab order is
+    never read (that loads a helper extension), and a tab number is refused
+    with QuietPageRefusal.
+
     Raises NoPageError, AmbiguousTargetError or TargetNotFoundError.
     """
     from .taborder import numbered_pages
+
+    if quiet is not None:
+        if target_spec is not None and _uses_numbers(target_spec, target_by):
+            from .quiet import QuietPageRefusal, tab_number_refusal
+            raise QuietPageRefusal(tab_number_refusal(quiet))
+        pages, _ = await numbered_pages(cdp, ordered=False)
+        if not pages:
+            raise NoPageError("No page targets in browser")
+        return resolve_target(page_targets=pages, target_spec=target_spec, target_by=target_by)
 
     ordered = _uses_numbers(target_spec, target_by)
     pages, _ = await numbered_pages(cdp, ordered=ordered)
@@ -294,7 +309,9 @@ async def run_attach(
     try:
         # Phase 3: Resolve page target
         try:
-            target_id = await resolve_page_target(cdp, target_spec, target_by)
+            target_id = await resolve_page_target(
+                cdp, target_spec, target_by, quiet=instance_name if info.quiet_page else None,
+            )
         except NoPageError:
             raise NoPageError(f"No page targets in instance '{instance_name}'") from None
 
@@ -327,6 +344,11 @@ async def run_attach(
         async def _subscribe(event_name: str) -> None:
             """Subscribe to a single event, auto-enabling the domain."""
             domain = event_name.split(".")[0]
+            if info.quiet_page:
+                # Subscribing enables the domain; Runtime.enable and
+                # Debugger.enable are what a page can detect.
+                from .quiet import check
+                check(f"{domain}.enable", instance_name)
             if domain not in enabled_domains:
                 try:
                     await cdp.send(
@@ -398,7 +420,10 @@ async def run_attach(
                     if not line:
                         continue
                     if line.startswith("+"):
-                        await _subscribe(line[1:])
+                        try:
+                            await _subscribe(line[1:])
+                        except Exception as exc:  # QuietPageRefusal
+                            print(json.dumps({"error": str(exc)}), flush=True)
                     elif line.startswith("-"):
                         _unsubscribe(line[1:])
                     else:
