@@ -448,6 +448,35 @@ async with CDPClient(ws_url=get_ws_url(port=9222)) as cdp:
 
 54 typed domain classes with snake_case methods, generated from Chrome's protocol schema. They are an optional convenience layer -- a point-in-time snapshot, not a gate. For any method newer than the snapshot, call `CDPClient.send(method=..., params=...)` directly (see [Tracks the running browser, not its own version](#tracks-the-running-browser-not-its-own-version)).
 
+### Use an existing browser WebSocket
+
+If a dedicated browser supplies a full browser-level `wss://` endpoint, pass it directly
+to `CDPClient`. Keep the URL intact and private. For an example of obtaining one, see
+[Create a CDP link for a virtual browser](https://cloudbrowser.tv/virtual-browser).
+Set `CHROME_CDP_URL` in the Python process environment and check the connection without
+changing any tabs:
+
+```python
+import asyncio
+import os
+
+from chrome_agent.cdp_client import CDPClient
+
+
+async def main():
+    async with CDPClient(ws_url=os.environ["CHROME_CDP_URL"]) as cdp:
+        async with asyncio.timeout(10):
+            version = await cdp.send(method="Browser.getVersion")
+        print(version["product"])
+
+
+asyncio.run(main())
+```
+
+The client closes its WebSocket when the block exits. The browser remains managed by
+its owner. For a page command on a browser-level connection, first attach to the intended
+target and pass the returned `sessionId` as `session_id` to `send`.
+
 ## Window Border
 
 So you can tell an agent-driven window apart from your own Chrome windows, every launched browser is marked by default: a colored border + corner badge around each tab (a stable, per-instance color derived from the instance name), and a title prefix so the window reads as `🤖 <instance> — <the page's own title>` in the taskbar / Alt-Tab. The marker is drawn in a closed shadow DOM and adds no automation-detection signal (verified against bot.sannysoft.com and CreepJS).

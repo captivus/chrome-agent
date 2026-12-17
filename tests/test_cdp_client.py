@@ -148,11 +148,16 @@ async def test_large_response(page_ws_url):
 
 
 @pytest.mark.asyncio
-async def test_context_manager_cleanup(page_ws_url):
-    """Context manager closes the connection on normal exit."""
+async def test_context_manager_cleanup(page_ws_url, caplog):
+    """Context manager closes the connection and logs only lifecycle events."""
     cdp = CDPClient(ws_url=page_ws_url)
-    async with cdp:
-        await cdp.send(method="Runtime.evaluate", params={"expression": "1"})
+    with caplog.at_level("INFO", logger="chrome_agent.cdp_client"):
+        async with cdp:
+            await cdp.send(method="Runtime.evaluate", params={"expression": "1"})
+    assert [record.getMessage() for record in caplog.records if record.name == "chrome_agent.cdp_client"] == [
+        "Connected to CDP",
+        "Disconnected from CDP",
+    ]
     # After exit, sending should fail
     with pytest.raises(ConnectionError):
         await cdp.send(method="Runtime.evaluate", params={"expression": "1"})
