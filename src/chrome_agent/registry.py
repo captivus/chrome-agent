@@ -357,6 +357,30 @@ def _listening_inodes(port: int) -> set[str]:
     return inodes
 
 
+def port_listener_is_foreign(port: int) -> bool:
+    """Whether every listener on ``port`` belongs to another account.
+
+    ``/proc/net/tcp`` names each socket's owner to everybody, while another
+    account's open files are hidden, so ``port_listener_profile`` cannot tell
+    whose browser that is. Accounts do not share a launch lock, so two of them
+    can pick the same port. False when it cannot be told.
+    """
+    owners: set[int] = set()
+    try:
+        with open("/proc/net/tcp") as f:
+            next(f, None)
+            for line in f:
+                fields = line.split()
+                if len(fields) < 10 or fields[3] != "0A":  # 0A = LISTEN
+                    continue
+                addr, _, lport = fields[1].partition(":")
+                if lport == f"{port:04X}" and addr in ("0100007F", "00000000"):
+                    owners.add(int(fields[7]))
+    except (OSError, ValueError):
+        return False
+    return bool(owners) and hasattr(os, "getuid") and os.getuid() not in owners
+
+
 def port_listener_profile(port: int) -> str | None:
     """The ``--user-data-dir`` of the browser serving CDP on ``port``.
 

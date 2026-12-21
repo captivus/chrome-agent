@@ -77,3 +77,40 @@ def test_everything_that_keeps_state_follows_it(tmp_path):
     out = subprocess.run([sys.executable, "-c", code], env={**os.environ, "CHROME_AGENT_DIR": d},
                          capture_output=True, text=True, check=True).stdout.split()
     assert out == [f"{d}/registry.json", d, d, d, d]
+
+
+def test_first_start_takes_the_shared_folder_at_once(tmp_path, monkeypatch):
+    """Two accounts starting together must not both decide on the folder nobody has yet."""
+    monkeypatch.delenv("X_DIR", raising=False)
+    shared = tmp_path / "chrome-agent"
+    assert state_dir.account_dir(str(shared), "X_DIR") == str(shared)
+    assert shared.is_dir()
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "second"))
+    monkeypatch.setattr(os, "getuid", lambda uid=os.getuid(): uid + 1)
+    assert state_dir.account_dir(str(shared), "X_DIR") == str(tmp_path / "second" / "chrome-agent")
+
+
+def test_chosen_folder_has_no_trailing_slash(tmp_path, monkeypatch):
+    monkeypatch.setenv("X_DIR", f"{tmp_path}/")
+    assert state_dir.account_dir("/unused", "X_DIR") == str(tmp_path)
+
+
+def test_a_home_with_a_space_is_not_used(tmp_path, monkeypatch):
+    monkeypatch.delenv("X_DIR", raising=False)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "with space"))
+    shared = tmp_path / "chrome-agent"
+    shared.mkdir()
+    monkeypatch.setattr(os, "getuid", lambda uid=os.getuid(): uid + 1)
+    assert state_dir.account_dir(str(shared), "X_DIR") == str(shared)
+
+
+def test_a_port_served_by_another_account_is_told_apart(monkeypatch):
+    import socket
+
+    from chrome_agent.registry import port_listener_is_foreign
+    with socket.create_server(("127.0.0.1", 0)) as s:
+        port = s.getsockname()[1]
+        assert not port_listener_is_foreign(port)
+        monkeypatch.setattr(os, "getuid", lambda uid=os.getuid(): uid + 1)
+        assert port_listener_is_foreign(port)
+    assert not port_listener_is_foreign(port)

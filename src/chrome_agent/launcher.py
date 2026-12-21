@@ -396,9 +396,9 @@ async def launch_browser(
         # The port answering is not proof it is OUR Chrome answering (a port
         # given with --port, or a launch by an older chrome-agent without the
         # lock). Refuse to register another browser's port as ours.
-        from .registry import port_listener_profile
+        from .registry import port_listener_is_foreign, port_listener_profile
         holder = port_listener_profile(port)
-        if holder is not None and holder != session_dir:
+        if (holder is not None and holder != session_dir) or port_listener_is_foreign(port):
             process.kill()
             if profile_dir is None:
                 shutil.rmtree(session_dir, ignore_errors=True)

@@ -32,15 +32,19 @@ def account_dir(shared: str, env: str) -> str:
     """
     chosen = os.environ.get(env)
     if chosen:
-        return chosen
+        return os.path.abspath(chosen)   # no trailing slash: callers compare with it as a prefix
     if not hasattr(os, "getuid"):
         return shared
     base = os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
     own = os.path.join(base, os.path.basename(shared))
     if _mine(own):
         return own
-    if _mine(shared) or not os.path.lexists(shared):
-        return shared
+    try:
+        os.mkdir(shared)   # taken now: of two accounts starting at once only one gets it
+    except OSError:
+        pass
+    if _mine(shared) or any(c.isspace() for c in own):
+        return shared      # profiles are read back from command lines, so no path may hold a space
     try:
         os.makedirs(base, exist_ok=True)
         os.mkdir(own, 0o700)
