@@ -16,7 +16,7 @@ import pytest_asyncio
 
 from chrome_agent.session import run_session
 
-CDP_PORT = 9333
+from conftest import CDP_PORT  # noqa: E402  (CHROME_AGENT_TEST_PORT)
 
 
 class _CollectorTransport(asyncio.Transport):

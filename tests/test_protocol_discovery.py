@@ -9,7 +9,7 @@ import pytest
 from chrome_agent.protocol import _resolve_port, discover_protocol, fetch_protocol_schema
 from chrome_agent.registry import InstanceInfo
 
-CDP_PORT = 9333
+from conftest import CDP_PORT  # noqa: E402  (CHROME_AGENT_TEST_PORT)
 
 
 def _inst(name: str, port: int, alive: bool) -> InstanceInfo:

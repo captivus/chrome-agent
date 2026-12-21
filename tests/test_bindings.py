@@ -13,7 +13,7 @@ import pytest
 from chrome_agent.cdp_client import CDPClient, get_ws_url
 from chrome_agent.protocol import fetch_protocol_schema
 
-CDP_PORT = 9333
+from conftest import CDP_PORT  # noqa: E402  (CHROME_AGENT_TEST_PORT)
 
 
 # ---------------------------------------------------------------------------

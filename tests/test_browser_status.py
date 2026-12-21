@@ -12,7 +12,7 @@ import pytest
 
 from chrome_agent.connection import PortStatus, check_cdp_port
 
-CDP_PORT = 9333
+from conftest import CDP_PORT  # noqa: E402  (CHROME_AGENT_TEST_PORT)
 
 
 # ---------------------------------------------------------------------------

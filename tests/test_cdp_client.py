@@ -12,7 +12,7 @@ import pytest
 from chrome_agent.cdp_client import CDPClient, get_targets, get_ws_url
 from chrome_agent.errors import CDPError
 
-CDP_PORT = 9333
+from conftest import CDP_PORT  # noqa: E402  (CHROME_AGENT_TEST_PORT)
 
 
 @pytest.fixture
@@ -122,7 +122,7 @@ async def test_cdp_error_propagation(page_ws_url):
 @pytest.mark.asyncio
 async def test_send_when_not_connected():
     """Sending on an unconnected client raises ConnectionError."""
-    cdp = CDPClient(ws_url="ws://localhost:9333/devtools/page/fake")
+    cdp = CDPClient(ws_url=f"ws://localhost:{CDP_PORT}/devtools/page/fake")
     with pytest.raises(ConnectionError):
         await cdp.send(method="Runtime.evaluate", params={"expression": "1"})
 

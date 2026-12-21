@@ -21,6 +21,7 @@ from chrome_agent.attach import (
 )
 from chrome_agent.cdp_client import CDPClient, get_ws_url
 from chrome_agent.registry import InstanceNotFoundError, register
+from conftest import CDP_PORT  # noqa: E402  (the session browser, never a real 9222)
 
 
 # ---------------------------------------------------------------------------
@@ -105,7 +106,7 @@ async def test_attach_instance_not_found(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_attach_receives_events(tmp_path):
+async def test_attach_receives_events(tmp_path, browser_session):
     """Attach session receives events caused by a separate CDP connection."""
     reg_path = str(tmp_path / "registry.json")
 
@@ -115,12 +116,12 @@ async def test_attach_receives_events(tmp_path):
         pid=os.getpid(),  # use our PID so it shows as alive
         browser_version="Chrome/147",
         user_data_dir=str(tmp_path / "session"),
-        port_override=9222,
+        port_override=CDP_PORT,
         registry_path=reg_path,
     )
 
     # Get the browser-level WebSocket URL and find the page target
-    browser_ws = get_ws_url(port=9222, target_type="browser")
+    browser_ws = get_ws_url(port=CDP_PORT, target_type="browser")
     cdp_navigator = CDPClient(ws_url=browser_ws)
     await cdp_navigator.connect()
 
@@ -178,9 +179,9 @@ async def test_attach_receives_events(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_event_isolation(tmp_path):
+async def test_event_isolation(tmp_path, browser_session):
     """Two sessions on the same target have isolated event subscriptions."""
-    browser_ws = get_ws_url(port=9222, target_type="browser")
+    browser_ws = get_ws_url(port=CDP_PORT, target_type="browser")
 
     targets_result_raw = CDPClient(ws_url=browser_ws)
     await targets_result_raw.connect()
