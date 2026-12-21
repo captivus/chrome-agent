@@ -93,6 +93,93 @@ async def test_label_gives_up_against_a_page_that_strips_it(browser_session):
         assert await _eval(cdp, "window.__strips") == first  # and then it stopped
 
 
+@pytest.mark.asyncio
+async def test_label_and_a_page_count_prefix_do_not_nest(browser_session):
+    """A page that puts "(N) " in front of its title, as X.com does, keeps one label.
+
+    Before the fix the label was re-applied whenever the title did not START
+    with it, the page prefixed "(2) " again, and so on: "(2) 🤖 a — (2) 🤖 a — ...".
+    Without the write cap that spun the page's main thread (Runtime.evaluate
+    stopped answering, 20 Dec 2026); with it the title still nested 20 deep.
+    """
+    async with CDPClient(ws_url=get_ws_url(port=CDP_PORT, target_type="page")) as cdp:
+        await _fresh_page(cdp, "Home / X")
+        await _eval(cdp, build_overlay_script(name="inst-x", color="#123456", host_id="_cax"))
+        assert await _eval(cdp, "document.title") == f"{LABEL}inst-x — Home / X"
+        # Like X: whenever the title changes and lacks a count, put one in front.
+        await _eval(cdp, """(() => { window.__counts = 0;
+            function badge(){ var t = document.title;
+              if (!/^\\(\\d+\\) /.test(t)) { window.__counts++; document.title = '(2) ' + t; } }
+            new MutationObserver(badge).observe(document.querySelector('title'),
+              {childList: true, characterData: true, subtree: true});
+            badge(); })()""")
+        await asyncio.sleep(0.5)
+        assert await _eval(cdp, "document.title") == f"(2) {LABEL}inst-x — Home / X"
+        assert await _eval(cdp, "window.__counts") == 1
+
+        # The page navigates within itself; the count stays in front.
+        await _eval(cdp, "document.title = 'Notifications / X'")
+        await asyncio.sleep(0.5)
+        assert await _eval(cdp, "document.title") == f"(2) {LABEL}inst-x — Notifications / X"
+
+
+@pytest.mark.asyncio
+async def test_a_robot_emoji_in_the_page_title_is_not_a_label(browser_session):
+    async with CDPClient(ws_url=get_ws_url(port=CDP_PORT, target_type="page")) as cdp:
+        await _fresh_page(cdp, "Robotics")
+        await _eval(cdp, "document.title = 'Robotics Weekly \\uD83E\\uDD16 Workshop'")
+        await _eval(cdp, build_overlay_script(name="inst-r", color="#123456", host_id="_car"))
+        assert await _eval(cdp, "document.title") == f"{LABEL}inst-r — Robotics Weekly {LABEL}Workshop"
+
+
+@pytest.mark.asyncio
+async def test_a_name_with_spaces_is_labelled_once(browser_session):
+    """restore --as accepts a name with spaces; its label must still count as ours."""
+    async with CDPClient(ws_url=get_ws_url(port=CDP_PORT, target_type="page")) as cdp:
+        await _fresh_page(cdp, "Home")
+        await _eval(cdp, build_overlay_script(name="Review Session", color="#123456", host_id="_cav"))
+        await _eval(cdp, "document.title = '(2) ' + document.title")
+        await asyncio.sleep(0.3)
+        assert await _eval(cdp, "document.title") == f"(2) {LABEL}Review Session — Home"
+
+
+@pytest.mark.asyncio
+async def test_an_empty_title_is_labelled_once(browser_session):
+    """Chrome trims the label's trailing space when the page title is empty."""
+    async with CDPClient(ws_url=get_ws_url(port=CDP_PORT, target_type="page")) as cdp:
+        await _fresh_page(cdp, "")
+        await _eval(cdp, build_overlay_script(name="inst-e", color="#123456", host_id="_cae"))
+        await _eval(cdp, "document.head.appendChild(document.createElement('meta'))")
+        await asyncio.sleep(0.3)
+        assert (await _eval(cdp, "document.title")).count(LABEL) == 1
+
+
+@pytest.mark.asyncio
+async def test_label_gives_up_against_a_slow_page_that_never_yields(browser_session):
+    """A stripping page slow enough to stay under 20 writes a second, all in
+    microtasks: the cap must still stop it, so the event loop turns again."""
+    async with CDPClient(ws_url=get_ws_url(port=CDP_PORT, target_type="page")) as cdp:
+        await _fresh_page(cdp, "Busy title")
+        await _eval(cdp, """(() => { window.__strips = 0; window.__timer = null;
+            var o = new MutationObserver(() => {
+              if (document.title.indexOf('\\uD83E\\uDD16 ') === -1) return;
+              if (++window.__strips === 1) { var t0 = performance.now();
+                setTimeout(() => { window.__timer = performance.now() - t0; }, 0); }
+              var until = performance.now() + 65; while (performance.now() < until) {}
+              document.title = 'Busy title';
+              if (window.__strips === 60) o.disconnect();
+            });
+            o.observe(document.querySelector('title'), {childList: true, characterData: true, subtree: true}); })()""")
+        await _eval(cdp, build_overlay_script(name="inst-s", color="#123456", host_id="_cas"))
+        await asyncio.sleep(0.5)
+        for _ in range(50):
+            if await _eval(cdp, "window.__timer") is not None:
+                break
+            await asyncio.sleep(0.1)
+        assert await _eval(cdp, "window.__strips") <= 21  # cap 20, not the page's own stop at 60
+        assert await _eval(cdp, "window.__timer") < 2000
+
+
 def test_port_listener_profile_names_the_serving_browser(browser_session):
     assert port_listener_profile(CDP_PORT) == browser_session.user_data_dir
 

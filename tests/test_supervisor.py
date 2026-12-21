@@ -65,7 +65,7 @@ def test_build_overlay_script_is_self_contained_iife():
     assert "attachShadow" in script and "closed" in script
     # idempotent title prefixing: never labels an already-labelled title
     # (ours or another instance's); behaviour is covered in test_instance_identity
-    assert "indexOf(MARK)" in script
+    assert "indexOf(OWN)" in script and "LABEL_RE.test" in script
 
 
 def test_build_overlay_script_escapes_quotes_in_name():

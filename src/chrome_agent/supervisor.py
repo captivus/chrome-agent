@@ -95,14 +95,28 @@ def build_overlay_script(*, name: str, color: str, host_id: str) -> str:
         # browser) is left alone. Checking only our own prefix let two
         # supervisors re-prefix each other's change through their title
         # observers forever -- an ever-growing title and a pegged CPU.
+        # "Already carries" means a label ("🤖 NAME — ") anywhere in the
+        # title, not only at its start: X.com puts "(N) " in front of whatever
+        # title it finds, and a start-only check re-labelled that, X prefixed
+        # again, and so on -- "(2) 🤖 a — (2) 🤖 a — ...", with the page's
+        # main thread never free (Runtime.evaluate stopped answering; 20 Dec
+        # 2026). A bare 🤖 in a page's own title is not a label. Our own label
+        # is matched by its exact text (a name may hold spaces: restore --as),
+        # another supervisor's by shape; neither needs the trailing space,
+        # which Chrome trims from a title that is only a label.
         # As a backstop against any other loop (a page that strips the label
         # whenever it is set), more than WRITE_CAP writes in a second ends
-        # title labelling for this document.
-        "  var WRITE_CAP = 20, writes = 0, windowStart = 0, titleObservers = [];"
+        # title labelling for this document. The count is only reset once a
+        # task has run since the last reset, so a loop that never lets the
+        # event loop turn (observer callbacks are microtasks) is always
+        # stopped by the cap, however slowly each round goes.
+        "  var OWN = MARK + NAME + ' \\u2014', LABEL_RE = /\\uD83E\\uDD16 [^\\s\\u2014]+ \\u2014/;"
+        "  var WRITE_CAP = 20, writes = 0, windowStart = 0, turned = true, titleObservers = [];"
         "  function fixTitle(){ try {"
         "    var t = document.title || '';"
-        "    if (t.indexOf(MARK) === 0) return;"
-        "    var now = Date.now(); if (now - windowStart > 1000) { windowStart = now; writes = 0; }"
+        "    if (t.indexOf(OWN) !== -1 || LABEL_RE.test(t)) return;"
+        "    var now = Date.now();"
+        "    if (turned && now - windowStart > 1000) { windowStart = now; writes = 0; turned = false; setTimeout(function(){ turned = true; }, 0); }"
         "    if (++writes > WRITE_CAP) { titleObservers.forEach(function(o){ o.disconnect(); }); titleObservers = []; return; }"
         "    document.title = PREFIX + t;"
         "  } catch(e){} }"
