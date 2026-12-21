@@ -41,13 +41,14 @@ import subprocess
 import sys
 import time
 
+from .state_dir import account_dir
 from .utils import process_is_ours, process_start_time
 
 # Outside /tmp/chrome-agent on purpose: every launch sweeps that directory for
 # orphaned profiles, and an older chrome-agent would take this for one.
 # CHROME_AGENT_DISPLAY_DIR moves it (tests use it to keep their displays apart
 # from real ones; the keeper inherits it).
-STATE_DIR = os.environ.get("CHROME_AGENT_DISPLAY_DIR") or "/tmp/chrome-agent-displays"
+STATE_DIR = account_dir("/tmp/chrome-agent-displays", "CHROME_AGENT_DISPLAY_DIR")
 FIRST_DISPLAY = 100
 LAST_DISPLAY = 199
 SCREEN = "1920x1080x24"

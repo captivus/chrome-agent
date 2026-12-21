@@ -17,11 +17,12 @@ import tempfile
 from .connection import check_cdp_port
 from .registry import REGISTRY_PATH, InstanceInfo, allocate_port, register, cleanup
 from .registry import _load_registry, _resolve_path
+from .state_dir import STATE_DIR
 from .utils import process_is_ours, process_is_running, process_start_time
 
 logger = logging.getLogger(__name__)
 
-_SESSION_ROOT = "/tmp/chrome-agent"
+_SESSION_ROOT = STATE_DIR
 
 # Seconds a launch waits for another launch to get its browser up before going
 # ahead without the lock (a launch holds it for at most its 30 s start timeout).

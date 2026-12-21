@@ -30,6 +30,7 @@ from pathlib import Path
 
 from ..cdp_client import CDPClient, get_ws_url
 from ..registry import _resolve_path, lookup
+from ..state_dir import STATE_DIR
 from . import motion
 from .keys import MODIFIER_BITS, named_key, vk_for_code
 
@@ -654,7 +655,7 @@ class HumanSession:
         return await self.pause(motion.reading_pause(what, self.rng))
 
 
-PASTE_LOCK_DIR = "/tmp/chrome-agent"
+PASTE_LOCK_DIR = STATE_DIR
 
 
 _LOCAL_HOSTS = {"", "unix", "localhost", "127.0.0.1", "::1"}

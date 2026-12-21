@@ -4,7 +4,8 @@ Manages named browser instances: auto-allocates ports, derives names
 from directory basenames, stores name-to-port-to-PID mappings, supports
 lookup by name, and detects/cleans up stale entries.
 
-Registry data is stored under /tmp/chrome-agent/registry.json by default.
+Registry data is stored under /tmp/chrome-agent/registry.json by default
+(one folder per account: see state_dir.py).
 All public functions accept an optional registry_path parameter for test
 isolation.
 """
@@ -23,11 +24,12 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .state_dir import STATE_DIR
 from .utils import process_is_ours
 
 logger = logging.getLogger(__name__)
 
-REGISTRY_PATH = "/tmp/chrome-agent/registry.json"
+REGISTRY_PATH = os.path.join(STATE_DIR, "registry.json")
 
 # Characters that make an instance argument a glob pattern rather than a
 # literal name. Instance names are derived from directory basenames, which

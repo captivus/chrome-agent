@@ -1,0 +1,52 @@
+"""Where chrome-agent keeps its state, one folder per account.
+
+The state (registry, locks, session profiles) was always ``/tmp/chrome-agent``.
+The first account to use that folder owns it, and no other account can write
+there, so a second account on the machine could not launch a browser at all.
+Now an account keeps using ``/tmp/chrome-agent`` when it is its own (or nobody
+has it yet), and otherwise gets ``~/.local/state/chrome-agent``, private to it
+(in its home, because anyone could create a guessable name in ``/tmp`` first).
+``CHROME_AGENT_DIR`` overrides both.
+"""
+
+import os
+import stat
+
+
+def _mine(path: str) -> bool:
+    """A real directory (not a link) that belongs to this account."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid()
+
+
+def account_dir(shared: str, env: str) -> str:
+    """This account's folder for state that is kept at ``shared`` by default.
+
+    An own folder that already exists wins over ``shared``: if the other
+    account's folder goes away while a browser is registered here, the answer
+    must not change under that browser. Never raises: a folder that cannot be
+    made fails where it is first written.
+    """
+    chosen = os.environ.get(env)
+    if chosen:
+        return chosen
+    if not hasattr(os, "getuid"):
+        return shared
+    base = os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
+    own = os.path.join(base, os.path.basename(shared))
+    if _mine(own):
+        return own
+    if _mine(shared) or not os.path.lexists(shared):
+        return shared
+    try:
+        os.makedirs(base, exist_ok=True)
+        os.mkdir(own, 0o700)
+    except OSError:
+        pass
+    return own
+
+
+STATE_DIR = account_dir("/tmp/chrome-agent", "CHROME_AGENT_DIR")

@@ -28,9 +28,10 @@ import signal
 import time
 from dataclasses import asdict, dataclass, field
 
+from .state_dir import STATE_DIR
 from .utils import process_is_ours, process_start_time
 
-SESSION_ROOT = "/tmp/chrome-agent"
+SESSION_ROOT = STATE_DIR
 
 # A launch registers its browser a moment after Chrome starts (after the
 # launch lock is released), so a very young browser may simply not be

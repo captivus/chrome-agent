@@ -46,6 +46,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from . import desktop as desktops
+from .state_dir import STATE_DIR
 from .snapcrypto import (
     DecryptingReader,
     EncryptingWriter,
@@ -909,7 +910,7 @@ def save_instance(
             registry = _load_registry(REGISTRY_PATH)
             if registry.pop(plan.name, None) is not None:
                 _save_registry(registry, REGISTRY_PATH)
-        if plan.registered_dir.startswith("/tmp/chrome-agent/"):
+        if plan.registered_dir.startswith(STATE_DIR + "/"):
             shutil.rmtree(plan.registered_dir, ignore_errors=True)
 
     return Version(name=name, stamp=stamp, path=final, info=info)
