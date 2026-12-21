@@ -83,8 +83,30 @@ def build_overlay_script(*, name: str, color: str, host_id: str) -> str:
     return (
         "(() => {"
         f"  var NAME={NAME}, COLOR={COLOR}, HOST_ID={HOST};"
-        "  var PREFIX = '\\uD83E\\uDD16 ' + NAME + ' \\u2014 ';"  # 🤖 NAME —
-        "  function fixTitle(){ try { var t = document.title || ''; if (t.indexOf(PREFIX) !== 0) document.title = PREFIX + t; } catch(e){} }"
+        "  var MARK = '\\uD83E\\uDD16 ', PREFIX = MARK + NAME + ' \\u2014 ';"  # 🤖 NAME —
+        # Backport of ccfab3a (v0.9.0 line) to the 0.5.3 line, for a bot pinned to 0.5.3.
+        # A title that already carries a chrome-agent label ANYWHERE (ours by
+        # its exact text, another supervisor's by shape) is left alone. The
+        # start-only check re-labelled X.com's "(N) " count prefix, X prefixed
+        # again, and so on -- "(2) 🤖 a — (2) 🤖 a — ...", observer callbacks
+        # (microtasks) without end, so the page's main thread was never free:
+        # Runtime.evaluate stopped answering while Page.* still did (20 Dec
+        # 2026). A bare 🤖 in a page's own title is not a label. Neither match
+        # needs the trailing space, which Chrome trims from a label-only title.
+        # Backstop against any other loop: more than WRITE_CAP writes in a
+        # second ends title labelling for this document; the count is reset
+        # only after a task has run, so a microtask-only loop cannot outrun it.
+        "  var OWN = MARK + NAME + ' \\u2014', LABEL_RE = /\\uD83E\\uDD16 [^\\s\\u2014]+ \\u2014/;"
+        "  var WRITE_CAP = 20, writes = 0, windowStart = 0, turned = true, titleObservers = [];"
+        "  function fixTitle(){ try {"
+        "    var t = document.title || '';"
+        "    if (t.indexOf(OWN) !== -1 || LABEL_RE.test(t)) return;"
+        "    var now = Date.now();"
+        "    if (turned && now - windowStart > 1000) { windowStart = now; writes = 0; turned = false; setTimeout(function(){ turned = true; }, 0); }"
+        "    if (++writes > WRITE_CAP) { titleObservers.forEach(function(o){ o.disconnect(); }); titleObservers = []; return; }"
+        "    document.title = PREFIX + t;"
+        "  } catch(e){} }"
+        "  function observeTitle(node, opts){ var o = new MutationObserver(fixTitle); o.observe(node, opts); titleObservers.push(o); }"
         "  function draw(){"
         "    try {"
         "      if (!document.documentElement) return false;"
@@ -103,8 +125,8 @@ def build_overlay_script(*, name: str, color: str, host_id: str) -> str:
         "  function watchTitle(){"
         "    fixTitle();"
         "    try {"
-        "      var t = document.querySelector('title'); if (t) new MutationObserver(fixTitle).observe(t, {childList:true, characterData:true, subtree:true});"
-        "      if (document.head) new MutationObserver(fixTitle).observe(document.head, {childList:true, subtree:true});"
+        "      var t = document.querySelector('title'); if (t) observeTitle(t, {childList:true, characterData:true, subtree:true});"
+        "      if (document.head) observeTitle(document.head, {childList:true, subtree:true});"
         "      if (document.documentElement) new MutationObserver(function(){ if (!document.getElementById(HOST_ID)) draw(); }).observe(document.documentElement, {childList:true});"
         "    } catch(e){}"
         "  }"

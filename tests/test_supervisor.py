@@ -64,7 +64,7 @@ def test_build_overlay_script_is_self_contained_iife():
     # closed shadow DOM keeps the border markup out of the page's reach
     assert "attachShadow" in script and "closed" in script
     # idempotent title prefixing (re-applies, never double-prefixes)
-    assert "indexOf(PREFIX)" in script
+    assert "indexOf(OWN)" in script and "LABEL_RE.test" in script
 
 
 def test_build_overlay_script_escapes_quotes_in_name():

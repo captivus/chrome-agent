@@ -15,7 +15,9 @@ import pytest
 from chrome_agent.launcher import launch_browser
 
 FIXTURE_PATH = Path(__file__).parent / "fixture.html"
-CDP_PORT = 9333  # Use a non-default port to avoid conflicts
+# CHROME_AGENT_TEST_PORT moves it off a port something else holds: on a busy workstation
+# 9333 can be another browser, and the tests would then drive THAT browser (2026-12-20).
+CDP_PORT = int(os.environ.get("CHROME_AGENT_TEST_PORT", "9333"))
 
 
 @pytest.fixture(scope="session")
@@ -34,6 +36,10 @@ def browser_session(event_loop, tmp_path_factory):
     /tmp/chrome-agent/registry.json. Provides a browser running on CDP_PORT;
     tests that need CDP access use CDPClient or get_ws_url directly.
     """
+    import socket
+    with socket.socket() as probe:
+        if probe.connect_ex(("127.0.0.1", CDP_PORT)) == 0:
+            pytest.exit(f"port {CDP_PORT} is already in use; set CHROME_AGENT_TEST_PORT", returncode=3)
     reg_path = str(tmp_path_factory.mktemp("registry") / "registry.json")
     result = event_loop.run_until_complete(
         launch_browser(
