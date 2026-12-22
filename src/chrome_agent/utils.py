@@ -34,6 +34,17 @@ def runs_beside_us(pid: int | str) -> bool:
         return False
 
 
+def on_another_network(pid: int | str) -> bool | None:
+    """Whether a process found in /proc has a network of its own, as in a container: it cannot listen on a port of ours.
+    None where that may not be read (another account's process). One that has just ended listens on nothing either."""
+    try:
+        return os.readlink(f"/proc/{pid}/ns/net") != os.readlink("/proc/self/ns/net")
+    except PermissionError:
+        return None
+    except OSError:
+        return True
+
+
 def process_is_ours(pid: int, expected_start: str | None = None) -> bool:
     """Whether ``pid`` is a live process belonging to this user -- and, when
     an ``expected_start`` token is given, the same process originally

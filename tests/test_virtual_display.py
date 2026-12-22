@@ -739,3 +739,80 @@ def test_a_browser_in_a_container_with_the_same_port_is_not_taken_for_ours(tmp_p
         for process in filter(None, (inside, beside)):
             process.kill()
             process.wait()
+
+
+def test_nothing_that_runs_in_a_container_is_counted_watched_or_ended_as_ours(tmp_path, monkeypatch):
+    """Real processes of this account on a network of their own: a browser on the profile of an entry of ours whose port another
+    browser here now holds, its supervisor and an observer. Only the browser here counts."""
+    import json
+    import shlex
+
+    from chrome_agent import cdp_client, desktop, registry, snapshot, unregistered
+
+    port, profile = 59223, str(tmp_path / "session-old")
+    ways = (["unshare", "-Urn"], ["bwrap", "--dev-bind", "/", "/", "--unshare-net", "--die-with-parent"])
+    own_network = next((w for w in ways if shutil.which(w[0]) and subprocess.run([*w, "true"], capture_output=True).returncode == 0), None)
+    if own_network is None:
+        pytest.skip("this computer does not let an account make a network of its own")
+    wait = [sys.executable, "-c", "import time; time.sleep(60)"]
+    browser = [*wait, f"--remote-debugging-port={port}", f"--user-data-dir={profile}"]
+    supervisor = [*wait, "chrome_agent.supervisor", str(port), "old", str(tmp_path / "r.json"), "0", profile]
+    observer = [*wait, "attach", "old", "+Page.loadEventFired"]
+    here = [*wait, f"--remote-debugging-port={port}", f"--user-data-dir={tmp_path / 'session-new'}"]
+    monkeypatch.setattr(snapshot, "_is_attach_argv", lambda argv: argv.index("attach") if "attach" in argv else None)
+    listed = lambda argv: [e for e in os.listdir("/proc") if e.isdigit() and desktop._read_argv(e) == argv]  # noqa: E731
+    running = []
+    for n, argv in enumerate((browser, supervisor, observer)):  # each from a script, so that the sandbox around it does not name them too
+        (tmp_path / f"start{n}").write_text("#!/bin/sh\nexec " + shlex.join(argv) + "\n")
+        (tmp_path / f"start{n}").chmod(0o755)
+        running.append(subprocess.Popen([*own_network, str(tmp_path / f"start{n}")]))
+    try:
+        deadline = time.monotonic() + 10
+        while not all(map(listed, (browser, supervisor, observer))) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert all(map(listed, (browser, supervisor, observer)))
+        found = lambda: unregistered.find_unregistered([str(tmp_path / "none.json")], session_root=str(tmp_path), min_age=0)  # noqa: E731
+        assert found() == [] and not {s["pid"] for s in unregistered._supervisor_processes()} & set(map(int, listed(supervisor)))
+        assert registry._cdp_port_claimants(port) == set()
+        assert not snapshot._attach_running(observer[observer.index("attach"):]) and not snapshot._process_running(observer)
+
+        running.append(subprocess.Popen(here))
+        while not listed(here) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert registry._cdp_port_claimants(port) == {str(tmp_path / "session-new")}
+        entry = tmp_path / "registry.json"
+        entry.write_text(json.dumps({"old": {"pid": 2 ** 22 - 1, "port": port, "user_data_dir": profile}}))
+        monkeypatch.setattr(registry, "_port_is_listening", lambda port: True)
+        monkeypatch.setattr(cdp_client, "get_ws_url", lambda **k: pytest.fail("it speaks to the browser here"))
+        assert "already dead" in registry.stop("old", registry_path=str(entry))
+        assert [b.pid for b in found()] == [running[-1].pid]
+    finally:
+        for process in running:
+            process.kill()
+            process.wait()
+
+
+def test_a_screen_in_a_container_is_not_the_screen_of_that_number_here(monkeypatch):
+    from chrome_agent import desktop
+
+    monkeypatch.setattr(desktop.os, "listdir", lambda path: ["41", "42"])
+    monkeypatch.setattr(desktop, "_read_argv", lambda pid: ["Xvfb", ":95"] if pid == "42" else ["chrome", "--remote-debugging-port=59224"])
+    monkeypatch.setattr(desktop, "process_display", lambda pid: ":95")
+    for beside, kind in (({"41"}, "desktop"), ({"41", "42"}, "virtual")):
+        monkeypatch.setattr(desktop, "runs_beside_us", lambda pid, beside=beside: pid in beside)
+        assert desktop.browser_placements([59224])[59224]["kind"] == kind
+        assert (desktop.virtual_display_server(":95") is not None) == (kind == "virtual")
+
+
+def test_a_snapshot_with_a_screen_is_read_where_there_are_no_file_locks(tmp_path, monkeypatch):
+    """As on Windows, which has no fcntl: `restore --display desktop` of a session saved on Linux."""
+    import json
+    from types import SimpleNamespace
+
+    from chrome_agent import snapshot
+
+    state, key = {"launch": {"virtual_display": {"display": ":95", "server": ["Xvfb", ":95"]}}}, os.urandom(32)
+    (tmp_path / "state.enc").write_bytes(snapshot.encrypt_bytes(json.dumps(state).encode(), key))
+    monkeypatch.delitem(sys.modules, "chrome_agent.virtual_display")
+    monkeypatch.setitem(sys.modules, "fcntl", None)
+    assert snapshot.read_state(SimpleNamespace(path=str(tmp_path)), key) == state

@@ -160,13 +160,14 @@ def _options(display: str, size: str, key: str) -> list[str]:
             "-noreset"]  # else it forgets who may enter each time its last window closes
 
 
-def _enters_without_key(display: str) -> bool:
-    """Whether the server lets this process in when it shows no key: the X greeting, and nothing after it."""
+def _enters_without_key(display: str) -> bool | None:
+    """Whether the server lets this process in when it shows no key: the X greeting, and nothing after it. None: no answer."""
     with socket.socket(socket.AF_UNIX) as s:
         s.settimeout(2)
         s.connect(f"/tmp/.X11-unix/X{_number(display)}")
         s.sendall(struct.pack("@BxHHHHxx", 0x6C if sys.byteorder == "little" else 0x42, 11, 0, 0, 0))
-        return s.recv(8)[:1] == b"\x01"
+        answer = s.recv(8)[:1]
+        return answer == b"\x01" if answer else None
 
 
 def claim(display: str) -> None:

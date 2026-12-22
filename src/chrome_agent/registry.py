@@ -25,7 +25,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .state_dir import STATE_DIR
-from .utils import process_is_ours
+from .utils import on_another_network, process_is_ours
 
 logger = logging.getLogger(__name__)
 
@@ -294,7 +294,8 @@ def _cdp_port_claimants(port: int) -> set[str]:
     directories regardless of how the browser was launched.
 
     Returns the SET of ``--user-data-dir`` values ("" for a claimant without
-    one). Multiple processes can claim the same port (observed in practice:
+    one, or of another account). A process on a network of its own, as in a
+    container, is none. Multiple processes can claim the same port (observed in practice:
     two browsers launched with the same ``--remote-debugging-port``; only one
     won the bind) -- callers must ask "is OUR dir among the claimants", never
     "who is THE owner". An empty set means nothing attributable was found
@@ -323,6 +324,12 @@ def _cdp_port_claimants(port: int) -> set[str]:
         # which is the conservative direction.)
         tokens = raw.replace(b"\0", b" ").decode(errors="replace").split()
         if needle not in tokens:
+            continue
+        elsewhere = on_another_network(entry)
+        if elsewhere:
+            continue
+        if elsewhere is None:  # another account's: it may hold the port, but it is never our browser, whatever profile it names
+            claimants.add("")
             continue
         for token in tokens:
             if token.startswith("--user-data-dir="):

@@ -29,7 +29,7 @@ import time
 from dataclasses import asdict, dataclass, field
 
 from .state_dir import STATE_DIR
-from .utils import process_is_ours, process_start_time
+from .utils import process_is_ours, process_start_time, runs_beside_us
 
 SESSION_ROOT = STATE_DIR
 
@@ -89,7 +89,7 @@ def _supervisor_processes() -> list[dict]:
             argv = _argv(entry)
         except OSError:
             continue
-        if "chrome_agent.supervisor" not in argv:
+        if "chrome_agent.supervisor" not in argv or not runs_beside_us(entry):
             continue
         i = argv.index("chrome_agent.supervisor")
         rest = argv[i + 1:]
@@ -148,7 +148,7 @@ def find_unregistered(
         if udd is None or not udd.startswith(prefix) or udd in registered_dirs:
             continue
         pid = int(entry)
-        if not process_is_ours(pid=pid):
+        if not process_is_ours(pid=pid) or not runs_beside_us(pid):  # one in a container belongs to who runs that
             continue
         started = _process_started(pid)
         if started is not None and now - started < min_age:

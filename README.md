@@ -429,6 +429,7 @@ Reading stays allowed: screenshots, the accessibility tree, layout boxes, URLs, 
 - In a text field with a `maxlength` that is already full, a corrected typo can erase a character that was there before. Use `--typo-rate 0` or `paste` for such fields.
 - Scrolling does not bring a control into view by itself: scroll, then look for the control again.
 - The browser on a virtual display has no real window focus, so focus is emulated for the page.
+- An Xvfb started by hand with exactly the options chrome-agent uses and a key file named after its number is taken for one of chrome-agent's: `restore` then uses any managed display instead of that number.
 
 ## Python API
 

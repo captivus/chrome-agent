@@ -196,8 +196,10 @@ def read_state(version: Version, key: bytes | None = None) -> dict:
         state = json.loads(decrypt_bytes(f.read(), key))
     virtual = (state.get("launch") or {}).get("virtual_display")
     if virtual:
-        from .virtual_display import ours_by_command  # Linux only, as such a snapshot is
-
+        try:
+            from .virtual_display import ours_by_command
+        except ImportError:  # Windows: no such display can come back there, only another one be asked for
+            return state
         if ours_by_command(virtual.get("server") or []):
             # Saved from another state directory than the one that keeps the display, so it was not known as managed.
             virtual["managed"] = True
@@ -931,7 +933,7 @@ def save_instance(
 
 def _process_running(argv: list[str]) -> bool:
     for entry in os.listdir("/proc"):
-        if entry.isdigit() and _read_argv(entry) == argv:
+        if entry.isdigit() and _read_argv(entry) == argv and runs_beside_us(entry):
             return True
     return False
 
@@ -944,7 +946,7 @@ def _attach_running(attach_argv: list[str]) -> bool:
             continue
         argv = _read_argv(entry)
         i = _is_attach_argv(argv)
-        if i is not None and argv[i:] == attach_argv:
+        if i is not None and argv[i:] == attach_argv and runs_beside_us(entry):
             return True
     return False
 
