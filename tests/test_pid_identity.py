@@ -497,3 +497,63 @@ def test_stop_bind_race_loser_terminates_by_pid_not_by_port(tmp_path, port_with_
         if zombie.poll() is None:
             zombie.kill()
             zombie.wait()
+
+
+@pytest.fixture
+def stuck_browser(tmp_path, monkeypatch):
+    """A live process of ours that ignores SIGTERM, registered with a profile that holds a sign-in."""
+    monkeypatch.setattr(reg, "_CLOSE_SECONDS", 0.3, raising=False)
+    monkeypatch.setattr(reg, "_TERM_SECONDS", 0.3, raising=False)
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import signal,time; signal.signal(15, signal.SIG_IGN); print('up', flush=True); time.sleep(60)"],
+        stdout=subprocess.PIPE,
+    )
+    proc.stdout.readline()
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    (profile / "Cookies").write_text("signed in")
+    reg_path = str(tmp_path / "registry.json")
+    yield proc, profile, reg_path
+    proc.kill()
+    proc.wait()
+
+
+def _register_stuck(proc, profile, reg_path, port):
+    _write_entry(reg_path, "stuck-01", pid=proc.pid, port=port, user_data_dir=str(profile))
+
+
+def test_stop_keeps_the_profile_of_a_browser_that_does_not_close(stuck_browser, monkeypatch):
+    proc, profile, reg_path = stuck_browser
+    with socket.socket() as listener:  # answers nothing: the browser hangs
+        listener.bind(("localhost", 0))
+        port = listener.getsockname()[1]
+    _register_stuck(proc, profile, reg_path, port)
+    monkeypatch.setattr(reg, "_instance_is_alive", lambda *a, **k: True)
+    with pytest.raises(RuntimeError, match=str(proc.pid)):
+        stop(instance_name="stuck-01", registry_path=reg_path)
+    assert (profile / "Cookies").read_text() == "signed in"
+    assert lookup("stuck-01", registry_path=reg_path).pid == proc.pid
+    proc.kill()
+    proc.wait()
+    assert "Stopped" in stop(instance_name="stuck-01", registry_path=reg_path)
+    assert not profile.exists()
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc"), reason="requires /proc for attribution")
+def test_stop_keeps_the_profile_when_the_port_belongs_to_another_browser(stuck_browser, port_with_decoy_owner):
+    proc, profile, reg_path = stuck_browser
+    _register_stuck(proc, profile, reg_path, port_with_decoy_owner[0])
+    with pytest.raises(RuntimeError):
+        stop(instance_name="stuck-01", registry_path=reg_path)
+    assert (profile / "Cookies").exists()
+
+
+def test_the_supervisor_leaves_a_browser_that_closed_its_port_but_still_runs(stuck_browser):
+    proc, profile, reg_path = stuck_browser
+    _register_stuck(proc, profile, reg_path, 1)
+    assert reg.deregister("stuck-01", registry_path=reg_path) is False
+    assert (profile / "Cookies").exists()
+    proc.kill()
+    proc.wait()
+    assert reg.deregister("stuck-01", registry_path=reg_path) is True
+    assert not profile.exists()

@@ -753,6 +753,57 @@ def registration_status(
     return "present" if instance_name in registry else "retired"
 
 
+# How long a browser may take to close, first after being asked over CDP, then
+# after SIGTERM (which Chrome also answers by closing in order).
+_CLOSE_SECONDS = 10.0
+_TERM_SECONDS = 5.0
+
+
+class StillRunningError(RuntimeError):
+    """The browser did not close. Its entry and its profile are kept."""
+
+    def __init__(self, name: str, pid: int) -> None:
+        super().__init__(
+            f"{name} did not close: process {pid} still runs. It stays listed, and its profile with "
+            f"any sign-in in it is kept. Try stop again, or end process {pid} first"
+        )
+
+
+def _has_ended(pid: int) -> bool:
+    """Whether a process has ended and only waits for its parent to collect it (Linux)."""
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return f.read().rpartition(")")[2].split()[0] in ("Z", "X")
+    except (OSError, IndexError):
+        return False
+
+
+def _gone_within(pid: int, pid_start: str | None, seconds: float) -> bool:
+    """Whether OUR process is gone, looking for up to ``seconds``.
+
+    A recorded PID that was never ours (a foreign alias) counts as gone at once,
+    and so does one that has ended but was not collected by its parent yet.
+    """
+    import time
+
+    deadline = time.monotonic() + seconds
+    while process_is_ours(pid=pid, expected_start=pid_start) and not _has_ended(pid):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.1)
+    return True
+
+
+def _terminate(pid: int, pid_start: str | None) -> bool:
+    """SIGTERM our process, verified right before; whether it is gone afterwards."""
+    if process_is_ours(pid=pid, expected_start=pid_start):
+        try:
+            os.kill(pid, 15)
+        except ProcessLookupError:
+            pass
+    return _gone_within(pid, pid_start, _TERM_SECONDS)
+
+
 def stop(
     instance_name: str,
     target_id: str | None = None,
@@ -762,15 +813,16 @@ def stop(
 
     Without target_id: sends Browser.close to shut down the entire browser,
     waits for the process to exit, removes the registry entry and session dir.
+    A browser that does not close keeps both: its profile may hold a sign-in.
 
     With target_id: sends Target.closeTarget for that specific tab. The
     browser and other tabs remain alive.
 
     Returns a status message describing what was done.
-    Raises InstanceNotFoundError if the instance name is not in the registry.
+    Raises InstanceNotFoundError if the instance name is not in the registry,
+    StillRunningError if the browser does not close.
     """
     import asyncio
-    import time
 
     path = _resolve_path(registry_path)
     info = lookup(instance_name=instance_name, registry_path=registry_path)
@@ -812,15 +864,8 @@ def stop(
         if process_is_ours(pid=info.pid, expected_start=info.pid_start):
             # Our browser process is alive but does not own its recorded port:
             # terminate it directly by (verified) PID instead of via CDP.
-            try:
-                os.kill(info.pid, 15)
-            except ProcessLookupError:
-                pass
-            deadline = time.monotonic() + 5.0
-            while time.monotonic() < deadline:
-                if not process_is_ours(pid=info.pid, expected_start=info.pid_start):
-                    break
-                time.sleep(0.1)
+            if not _terminate(info.pid, info.pid_start):
+                raise StillRunningError(instance_name, info.pid)
             outcome = (
                 f"Stopped {instance_name} (terminated by PID; port {info.port} "
                 f"was serving a different browser)"
@@ -860,14 +905,10 @@ def stop(
 
     asyncio.run(_close_browser())
 
-    # Wait for OUR process to exit (up to 5 seconds). The identity check also
-    # ends the wait immediately when the recorded PID was never ours (a foreign
-    # alias would otherwise read as "still running" for the whole window).
-    deadline = time.monotonic() + 5.0
-    while time.monotonic() < deadline:
-        if not process_is_ours(pid=info.pid, expected_start=info.pid_start):
-            break
-        time.sleep(0.1)
+    # Only a browser that is gone loses its profile. One that does not close when
+    # asked is terminated in order, and if it still runs, everything stays.
+    if not _gone_within(info.pid, info.pid_start, _CLOSE_SECONDS) and not _terminate(info.pid, info.pid_start):
+        raise StillRunningError(instance_name, info.pid)
 
     # Clean up registry entry and session directory
     _forget(instance_name, path)
@@ -914,11 +955,16 @@ def deregister(
     Unlike stop(), this does NOT contact the browser -- it is used by the
     per-instance supervisor after the browser has already closed. Idempotent:
     a no-op if the instance is not (or no longer) registered, so it is safe to
-    race with stop() / cleanup().
+    race with stop() / cleanup(). A browser whose port is closed but whose process
+    still runs is left alone: its entry and its profile stay, for stop().
 
     Returns True if an entry was removed.
     """
     path = _resolve_path(registry_path)
+    known = _load_registry(path).get(instance_name)
+    if known and not _gone_within(known.get("pid") or 0, known.get("pid_start"), _CLOSE_SECONDS):
+        logger.warning("%s closed its port but still runs; its profile is kept", instance_name)
+        return False
     with _registry_lock(path):
         registry = _load_registry(path)
         entry = registry.pop(instance_name, None)

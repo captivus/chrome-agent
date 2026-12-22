@@ -114,7 +114,7 @@ def test_deregister_removes_entry_and_session_dir(tmp_path):
     session_dir.mkdir()
     register(
         working_dir="/home/user/proj",
-        pid=os.getpid(),
+        pid=_dead_pid(),
         browser_version="Chrome/149",
         user_data_dir=str(session_dir),
         registry_path=reg_path,
@@ -405,7 +405,7 @@ def test_registration_status_retired_when_absent_among_others(tmp_path):
     # file is healthy, so the removed name's absence is a real deregister.
     a = register(
         working_dir="/home/user/proj-a",
-        pid=os.getpid(),
+        pid=_dead_pid(),
         browser_version="Chrome/147",
         user_data_dir=str(tmp_path / "a"),
         registry_path=reg_path,

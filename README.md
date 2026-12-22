@@ -131,6 +131,8 @@ chrome-agent 'myproject-0[2]' Page.navigate '{"url": "https://example.com"}'
 
 **Quote the pattern.** Your shell expands an unquoted glob before chrome-agent sees it, and zsh aborts the command outright when nothing in the working directory matches (`zsh: no matches found: myproject-*`).
 
+`stop` deletes a browser's profile only when the browser is gone. One that hangs is asked, then terminated in order; if it still runs after about 15 seconds, `stop` says so, exits with 1, and the browser stays listed with its profile and any sign-in in it.
+
 A literal name is never treated as a pattern, so `chrome-agent stop myproject-01` cannot sweep up `myproject-02`. Because `stop --target` closes one tab, combining it with a pattern that matches several instances is refused.
 
 ## Tab Completion
