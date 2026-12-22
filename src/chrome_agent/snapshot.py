@@ -192,7 +192,14 @@ def resolve_refs(ref: str) -> list[Version]:
 def read_state(version: Version, key: bytes | None = None) -> dict:
     key = key or get_key(create=False)
     with open(os.path.join(version.path, "state.enc"), "rb") as f:
-        return json.loads(decrypt_bytes(f.read(), key))
+        state = json.loads(decrypt_bytes(f.read(), key))
+    from .virtual_display import ours_by_command
+
+    virtual = (state.get("launch") or {}).get("virtual_display")
+    if virtual and ours_by_command(virtual.get("server") or []):
+        # Saved from another state directory than the one that keeps the display, so it was not known as managed.
+        virtual["managed"] = True
+    return state
 
 
 def remove_version(version: Version) -> None:

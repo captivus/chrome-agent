@@ -602,3 +602,71 @@ def test_an_open_screen_of_an_older_version_is_not_handed_out(display_dir, monke
     finally:
         os.remove(vd._record_path(":151"))
         p.kill(); p.wait()
+
+
+# ---- review of ca97559 ----
+
+def test_an_agent_on_an_open_screen_of_an_older_version_gets_a_new_one(display_dir, monkeypatch):
+    from chrome_agent import cli, desktop, owner
+
+    p, rec = _sleeper()
+    monkeypatch.setattr(owner, "is_agent_session", lambda: True)
+    monkeypatch.setattr(desktop, "virtual_display_server", lambda display: ["Xvfb", display])
+    monkeypatch.delenv("CHROME_AGENT_DISPLAY", raising=False)
+    monkeypatch.setenv("DISPLAY", ":151")
+    try:
+        os.makedirs(display_dir, exist_ok=True)
+        assert cli._default_display() == "desktop"  # a screen the agent brought itself: kept
+        vd._write_record(":151", rec)
+        assert cli._default_display() == "virtual" and cli._restore_display() == "virtual"
+        vd._write_record(":151", dict(rec, argv=["Xvfb", ":151", "-auth", "k"]))
+        assert cli._default_display() == "desktop"
+    finally:
+        os.remove(vd._record_path(":151"))
+        p.kill(); p.wait()
+
+
+def test_a_server_that_takes_no_notice_of_the_key_or_the_rule_is_not_handed_out(display_dir, monkeypatch, tmp_path):
+    monkeypatch.setattr(vd, "START_TIMEOUT", 1.0)
+    real = shutil.which("Xvfb")
+    keyless = tmp_path / "Xvfb"  # the key left out: it lets everybody in
+    keyless.write_text(f'#!/bin/bash\na=()\nwhile [ $# -gt 0 ]; do if [ "$1" = -auth ]; then shift 2; else a+=("$1"); shift; fi; done\nexec {real} "${{a[@]}}"\n')
+    keyless.chmod(0o755)
+    which = shutil.which
+    monkeypatch.setattr(vd.shutil, "which", lambda name: str(keyless) if name == "Xvfb" else which(name))
+    vd.start_and_keep(":154")
+    assert vd._read_record(":154") is None and not display_running(":154")
+    monkeypatch.setattr(vd.shutil, "which", which)
+    from Xlib.display import Display
+    monkeypatch.setattr(Display, "change_hosts", lambda self, *a, **k: None)  # the rule is not taken, and no error is seen
+    vd.start_and_keep(":155")
+    assert vd._read_record(":155") is None and not display_running(":155")
+
+
+def test_a_screen_that_ends_while_one_is_looked_for_does_not_stop_the_launch(display_dir, monkeypatch):
+    p, rec = _sleeper()
+    try:
+        vd._write_record(":151", dict(rec, argv=["Xvfb", ":151", "-auth", "k"]))
+        looks, all_of_them = [], vd.managed_displays
+        monkeypatch.setattr(vd, "managed_displays", lambda: looks.append(1) or (all_of_them() if len(looks) == 1 else {}))
+        monkeypatch.setattr(vd, "_keeper_pids", lambda display: [1])
+        assert vd.acquire_display() == ":151" and len(looks) == 1
+    finally:
+        vd._forget(":151")
+        p.kill(); p.wait()
+
+
+def test_a_saved_command_of_ours_is_never_started_again(tmp_path):
+    import json
+    from types import SimpleNamespace
+
+    from chrome_agent import snapshot
+
+    ours = ["/usr/bin/Xvfb", ":101", "-screen", "0", "1x1x24", "-auth", "/elsewhere/101.key", "-noreset"]
+    theirs = ["/usr/bin/Xvfb", ":95", "-auth", "/home/me/.Xauthority"]
+    key = os.urandom(32)
+    for server, managed in ((ours, True), (theirs, None)):
+        state = {"launch": {"virtual_display": {"display": server[1], "server": server}}}
+        (tmp_path / "state.enc").write_bytes(snapshot.encrypt_bytes(json.dumps(state).encode(), key))
+        got = snapshot.read_state(SimpleNamespace(path=str(tmp_path)), key)
+        assert got["launch"]["virtual_display"].get("managed") is managed
