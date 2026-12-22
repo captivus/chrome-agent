@@ -12,6 +12,8 @@ import asyncio
 import os
 import shutil
 import signal
+import socket
+import struct
 import subprocess
 import sys
 import time
@@ -543,3 +545,60 @@ def test_a_start_that_fails_keeps_its_log_and_leaves_no_record(display_dir, monk
     monkeypatch.setattr(vd.shutil, "which", lambda name: "/bin/false" if name == "Xvfb" else shutil.which(name))
     vd.start_and_keep(":152")
     assert vd._read_record(":152") is None and os.path.exists(os.path.join(str(display_dir), "152.log"))
+
+
+# ---- 21 Dec 2026: a screen started without a key let every account of the computer see and operate the browsers on it ----
+
+def _greeting(display: str) -> str:
+    """What the X server answers a caller who shows no key."""
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(5)
+        s.connect(f"/tmp/.X11-unix/X{vd._number(display)}")
+        s.sendall(struct.pack("<BxHHHHxx", 0x6C, 11, 0, 0, 0))
+        return "in" if s.recv(8)[:1] == b"\x01" else "refused"
+
+
+def _who_may_enter(display: str) -> tuple:
+    from Xlib.display import Display
+    server = Display(display)
+    try:
+        answer = server.list_hosts()
+        return bool(answer.mode), [(h.family, bytes(h.name)) for h in answer.hosts]
+    finally:
+        server.close()
+
+
+def test_a_new_screen_admits_its_own_account_and_nobody_else(display_dir):
+    display = vd.acquire_display()
+    only_me = (True, [(5, f"localuser\0#{os.getuid()}".encode())])
+    for _ in range(3):  # each look is a last visitor leaving: a server that resets then forgets the rule
+        assert _who_may_enter(display) == only_me
+        time.sleep(0.3)
+    assert _greeting(display) == "in"
+    key = os.path.join(str(display_dir), f"{vd._number(display)}.key")
+    assert os.stat(key).st_mode & 0o777 == 0o600
+    vd.stop_display(display)
+    assert not os.path.exists(key)
+
+
+def test_without_the_rule_the_key_alone_keeps_everyone_out(display_dir, monkeypatch):
+    """So another account, whom the rule does not name, is refused; and a screen that cannot be set is not handed out."""
+    seen = []
+    monkeypatch.setattr(vd, "START_TIMEOUT", 1.0)
+    monkeypatch.setattr(vd, "admit_own_account", lambda display, key: seen.append(_greeting(display)))
+    vd.start_and_keep(":153")
+    assert seen and set(seen) == {"refused"}
+    assert vd._read_record(":153") is None and not display_running(":153")
+
+
+def test_an_open_screen_of_an_older_version_is_not_handed_out(display_dir, monkeypatch):
+    p, rec = _sleeper()
+    try:
+        vd._write_record(":151", rec)
+        monkeypatch.setattr(vd, "_server_alive", lambda r: True)
+        monkeypatch.setattr(vd, "_start", lambda n: None)
+        with pytest.raises(vd.VirtualDisplayError):
+            vd.acquire_display()
+    finally:
+        os.remove(vd._record_path(":151"))
+        p.kill(); p.wait()

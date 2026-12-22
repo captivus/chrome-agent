@@ -32,11 +32,15 @@ which is how ``status``, ``save`` and ``cleanup`` recognize one, and how
 ``cleanup`` re-arms a keeper that was killed.
 """
 
+import contextlib
 import fcntl
 import json
 import os
+import secrets
 import shutil
 import signal
+import socket
+import struct
 import subprocess
 import sys
 import time
@@ -220,6 +224,8 @@ def acquire_display() -> str:
         for display in sorted(managed_displays(), key=lambda d: int(_number(d))):
             if not managed_displays()[display].get("ready", True):
                 continue  # still starting, or its launch died meanwhile: its keeper sees to it; never handed out unanswered
+            if "-auth" not in managed_displays()[display].get("argv", []):
+                continue  # started before screens were closed: every account can enter it; it ends with its last browser
             claim(display)
             if not _keeper_pids(display):
                 _spawn_keeper(display)
@@ -266,6 +272,7 @@ def _claimed_recently(display: str) -> bool:
 
 def _forget(display: str) -> None:
     for path in (_record_path(display), _claim_path(display),
+                 os.path.join(STATE_DIR, f"{_number(display)}.key"),
                  os.path.join(STATE_DIR, f"{_number(display)}.log")):
         try:
             os.remove(path)
@@ -307,6 +314,7 @@ def _drop(display: str, mine: dict, log: bool) -> None:
         if not _own(_read_record(display), mine) and _read_record(display) is not None:
             return
         for path in (_record_path(display), _claim_path(display),
+                     os.path.join(STATE_DIR, f"{_number(display)}.key"),
                      *([os.path.join(STATE_DIR, f"{_number(display)}.log")] if log else [])):
             try:
                 os.remove(path)
@@ -314,11 +322,50 @@ def _drop(display: str, mine: dict, log: bool) -> None:
                 pass
 
 
+def write_key(path: str, display: str) -> None:
+    """An X authority file with a key nobody else knows. A server started with one admits nobody without it; without one
+    it admits every account of the computer, which then sees and operates the browsers on it (21 Dec 2026)."""
+    parts = [socket.gethostname().encode(), _number(display).encode(), b"MIT-MAGIC-COOKIE-1", secrets.token_bytes(16)]
+    entry = struct.pack(">H", 256) + b"".join(struct.pack(">H", len(p)) + p for p in parts)  # 256: this computer
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(path)
+    with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
+        f.write(entry)
+
+
+def admit_own_account(display: str, key: str) -> bool:
+    """Let this account's programs onto DISPLAY without the key, so that Chrome and every other client starts as
+    before. The server learns a caller's account from the kernel. False: it is not ready yet, or does not take it."""
+    from Xlib import X
+    from Xlib.display import Display
+
+    before = os.environ.get("XAUTHORITY")
+    os.environ["XAUTHORITY"] = key
+    try:
+        server = Display(display)
+        try:
+            server.change_hosts(X.HostInsert, X.FamilyServerInterpreted, list(f"localuser\0#{os.getuid()}".encode()))
+            server.sync()
+        finally:
+            server.close()
+    except Exception:  # noqa: BLE001 - the caller tries again until its deadline
+        return False
+    finally:
+        if before is None:
+            os.environ.pop("XAUTHORITY", None)
+        else:
+            os.environ["XAUTHORITY"] = before
+    return True
+
+
 def start_and_keep(display: str) -> None:
     """The keeper of a new display: start its Xvfb, record it (pending, then ready once it answers), keep it."""
     from .desktop import display_running
 
-    argv = [shutil.which("Xvfb") or "Xvfb", display, "-screen", "0", SCREEN, "-nolisten", "tcp"]
+    key = os.path.join(_state_dir(), f"{_number(display)}.key")
+    write_key(key, display)
+    argv = [shutil.which("Xvfb") or "Xvfb", display, "-screen", "0", SCREEN, "-nolisten", "tcp", "-auth", key,
+            "-noreset"]  # else it forgets who may enter each time its last window closes
     log = open(os.path.join(_state_dir(), f"{_number(display)}.log"), "w")
     try:
         process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
@@ -329,7 +376,7 @@ def start_and_keep(display: str) -> None:
     _write_record(display, mine)
     deadline = time.monotonic() + START_TIMEOUT
     while time.monotonic() < deadline and process.poll() is None:
-        if display_running(display):
+        if display_running(display) and admit_own_account(display, key):
             _write_record(display, dict(mine, ready=True))
             break
         time.sleep(0.05)
