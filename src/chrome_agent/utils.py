@@ -24,6 +24,16 @@ def process_is_running(pid: int) -> bool:
         return True
 
 
+def runs_beside_us(pid: int | str) -> bool:
+    """Whether a process found in /proc is this account's and on this network. A browser of another account or in a
+    container is listed there too, and may name the same port."""
+    try:
+        return (os.stat(f"/proc/{pid}").st_uid == os.getuid()
+                and os.readlink(f"/proc/{pid}/ns/net") == os.readlink("/proc/self/ns/net"))
+    except OSError:
+        return False
+
+
 def process_is_ours(pid: int, expected_start: str | None = None) -> bool:
     """Whether ``pid`` is a live process belonging to this user -- and, when
     an ``expected_start`` token is given, the same process originally

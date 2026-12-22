@@ -18,6 +18,8 @@ and in their original order.
 import os
 import subprocess
 
+from .utils import runs_beside_us
+
 
 def _xdotool(*args: str) -> str | None:
     try:
@@ -256,7 +258,7 @@ def browser_placements(ports: list[int]) -> dict[int, dict]:
         if any(t.startswith("--type=") for t in tokens):
             continue  # renderer/GPU/utility helper, not the browser process
         for token in tokens:
-            if token in wanted:
+            if token in wanted and runs_beside_us(entry):
                 mains.setdefault(wanted[token], (int(entry), tokens))
                 break
 

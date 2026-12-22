@@ -149,8 +149,15 @@ def is_open_to_others(display: str | None) -> bool:
 def ours_by_command(argv: list[str]) -> bool:
     """Whether ARGV is a command of ``start_and_keep``. Its key file is gone once that server ended, and a server started
     without the file would admit everybody: it is never started again from its command line."""
-    keys = [b for a, b in zip(argv, argv[1:]) if a == "-auth"]
-    return len(argv) > 1 and any(os.path.basename(k) == f"{_number(argv[1])}.key" for k in keys)
+    if len(argv) != 10:
+        return False
+    display, size, key = argv[1], argv[4], argv[8]
+    return argv[1:] == _options(display, size, key) and os.path.basename(key) == f"{_number(display)}.key"
+
+
+def _options(display: str, size: str, key: str) -> list[str]:
+    return [display, "-screen", "0", size, "-nolisten", "tcp", "-auth", key,
+            "-noreset"]  # else it forgets who may enter each time its last window closes
 
 
 def _enters_without_key(display: str) -> bool:
@@ -399,8 +406,7 @@ def start_and_keep(display: str) -> None:
 
     key = os.path.join(_state_dir(), f"{_number(display)}.key")
     write_key(key, display)
-    argv = [shutil.which("Xvfb") or "Xvfb", display, "-screen", "0", SCREEN, "-nolisten", "tcp", "-auth", key,
-            "-noreset"]  # else it forgets who may enter each time its last window closes
+    argv = [shutil.which("Xvfb") or "Xvfb", *_options(display, SCREEN, key)]
     log = open(os.path.join(_state_dir(), f"{_number(display)}.log"), "w")
     try:
         process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log)

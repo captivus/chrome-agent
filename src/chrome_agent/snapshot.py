@@ -47,6 +47,7 @@ from datetime import datetime, timedelta, timezone
 
 from . import desktop as desktops
 from .state_dir import STATE_DIR
+from .utils import runs_beside_us
 from .snapcrypto import (
     DecryptingReader,
     EncryptingWriter,
@@ -193,12 +194,13 @@ def read_state(version: Version, key: bytes | None = None) -> dict:
     key = key or get_key(create=False)
     with open(os.path.join(version.path, "state.enc"), "rb") as f:
         state = json.loads(decrypt_bytes(f.read(), key))
-    from .virtual_display import ours_by_command
-
     virtual = (state.get("launch") or {}).get("virtual_display")
-    if virtual and ours_by_command(virtual.get("server") or []):
-        # Saved from another state directory than the one that keeps the display, so it was not known as managed.
-        virtual["managed"] = True
+    if virtual:
+        from .virtual_display import ours_by_command  # Linux only, as such a snapshot is
+
+        if ours_by_command(virtual.get("server") or []):
+            # Saved from another state directory than the one that keeps the display, so it was not known as managed.
+            virtual["managed"] = True
     return state
 
 
@@ -313,7 +315,7 @@ def _chrome_main_pid(port: int) -> int | None:
         if not entry.isdigit():
             continue
         tokens = _chrome_tokens(entry)
-        if needle in tokens and not any(t.startswith("--type=") for t in tokens):
+        if needle in tokens and not any(t.startswith("--type=") for t in tokens) and runs_beside_us(entry):
             return int(entry)
     return None
 
@@ -335,7 +337,7 @@ def _supervisor_pids(name: str) -> list[tuple[int, list[str]]]:
         if not entry.isdigit():
             continue
         argv = _read_argv(entry)
-        if "chrome_agent.supervisor" in argv:
+        if "chrome_agent.supervisor" in argv and runs_beside_us(entry):
             i = argv.index("chrome_agent.supervisor")
             if len(argv) > i + 2 and argv[i + 2] == name:
                 found.append((int(entry), argv))

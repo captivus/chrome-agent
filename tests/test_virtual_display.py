@@ -632,6 +632,8 @@ def test_a_server_that_takes_no_notice_of_the_key_or_the_rule_is_not_handed_out(
     keyless = tmp_path / "Xvfb"  # the key left out: it lets everybody in
     keyless.write_text(f'#!/bin/bash\na=()\nwhile [ $# -gt 0 ]; do if [ "$1" = -auth ]; then shift 2; else a+=("$1"); shift; fi; done\nexec {real} "${{a[@]}}"\n')
     keyless.chmod(0o755)
+    asked, enters = [], vd._enters_without_key
+    monkeypatch.setattr(vd, "_enters_without_key", lambda display: asked.append((display, enters(display))) or asked[-1][1])
     which = shutil.which
     monkeypatch.setattr(vd.shutil, "which", lambda name: str(keyless) if name == "Xvfb" else which(name))
     vd.start_and_keep(":154")
@@ -641,6 +643,8 @@ def test_a_server_that_takes_no_notice_of_the_key_or_the_rule_is_not_handed_out(
     monkeypatch.setattr(Display, "change_hosts", lambda self, *a, **k: None)  # the rule is not taken, and no error is seen
     vd.start_and_keep(":155")
     assert vd._read_record(":155") is None and not display_running(":155")
+    assert (":154", True) in asked and (":154", False) not in asked  # it answered, and let everybody in
+    assert (":155", False) in asked and (":155", True) not in asked  # it answered, and kept us out
 
 
 def test_a_screen_that_ends_while_one_is_looked_for_does_not_stop_the_launch(display_dir, monkeypatch):
@@ -662,11 +666,76 @@ def test_a_saved_command_of_ours_is_never_started_again(tmp_path):
 
     from chrome_agent import snapshot
 
-    ours = ["/usr/bin/Xvfb", ":101", "-screen", "0", "1x1x24", "-auth", "/elsewhere/101.key", "-noreset"]
-    theirs = ["/usr/bin/Xvfb", ":95", "-auth", "/home/me/.Xauthority"]
+    ours = ["/usr/bin/Xvfb", *vd._options(":101", "1x1x24", "/elsewhere/101.key")]
+    theirs = ["/usr/bin/Xvfb", ":95", "-auth", "/home/me/95.key"]
     key = os.urandom(32)
     for server, managed in ((ours, True), (theirs, None)):
         state = {"launch": {"virtual_display": {"display": server[1], "server": server}}}
         (tmp_path / "state.enc").write_bytes(snapshot.encrypt_bytes(json.dumps(state).encode(), key))
         got = snapshot.read_state(SimpleNamespace(path=str(tmp_path)), key)
         assert got["launch"]["virtual_display"].get("managed") is managed
+
+
+def test_a_browser_of_another_account_on_the_same_port_is_not_taken_for_ours(monkeypatch):
+    from chrome_agent import desktop, snapshot
+
+    monkeypatch.setattr(desktop.os, "listdir", lambda path: ["41", "42"])
+    monkeypatch.setattr(desktop, "_read_argv", lambda pid: ["chrome", "--remote-debugging-port=9222"])
+    monkeypatch.setattr(desktop, "runs_beside_us", lambda pid: pid == "42")
+    monkeypatch.setattr(desktop, "process_display", lambda pid: {42: ":7"}.get(pid))
+    monkeypatch.setattr(snapshot, "runs_beside_us", lambda pid: pid == "42")
+    monkeypatch.setattr(snapshot, "_chrome_tokens", lambda pid: ["chrome", "--remote-debugging-port=9222"])
+    assert desktop.browser_placements([9222]) == {9222: {"kind": "desktop", "display": ":7"}}
+    assert snapshot._chrome_main_pid(9222) == 42
+
+
+def test_the_launch_default_and_a_snapshot_need_nothing_of_linux(tmp_path, monkeypatch):
+    import json
+    import sys
+    from types import SimpleNamespace
+
+    from chrome_agent import cli, snapshot
+
+    monkeypatch.setitem(sys.modules, "chrome_agent.virtual_display", None)  # its import fails, as on Windows
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.delenv("CHROME_AGENT_DISPLAY", raising=False)
+    assert cli._default_display() == "desktop"
+    key = os.urandom(32)
+    (tmp_path / "state.enc").write_bytes(snapshot.encrypt_bytes(json.dumps({"launch": {"headless": True}}).encode(), key))
+    assert snapshot.read_state(SimpleNamespace(path=str(tmp_path)), key)["launch"] == {"headless": True}
+
+
+def test_a_browser_in_a_container_with_the_same_port_is_not_taken_for_ours(tmp_path):
+    """A real process of this account on a network of its own, as in a container, and one beside us, both naming one port."""
+    from chrome_agent import desktop, snapshot
+
+    port = 59222
+    stand_in = tmp_path / "browser"  # a script, so that only the stand-in itself names the port
+    stand_in.write_text(f"#!/bin/bash\nexec -a 'chrome --remote-debugging-port={port}' sleep 60\n")
+    stand_in.chmod(0o755)
+    ways = (["unshare", "-Urn"], ["bwrap", "--dev-bind", "/", "/", "--unshare-net", "--die-with-parent"])
+    own_network = next((w for w in ways if shutil.which(w[0]) and subprocess.run([*w, "true"], capture_output=True).returncode == 0), None)
+    if own_network is None:
+        pytest.skip("this computer does not let an account make a network of its own")
+
+    def listed():
+        return [e for e in os.listdir("/proc") if e.isdigit()
+                and f"--remote-debugging-port={port}" in " ".join(desktop._read_argv(e)).split()]
+
+    inside = subprocess.Popen([*own_network, str(stand_in)], env={**os.environ, "DISPLAY": ":7"})
+    beside = None
+    try:
+        deadline = time.monotonic() + 10
+        while not listed() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert listed()
+        assert snapshot._chrome_main_pid(port) is None and desktop.browser_placements([port]) == {}
+        beside = subprocess.Popen([str(stand_in)], env={**os.environ, "DISPLAY": ":8"})
+        while str(beside.pid) not in listed() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert snapshot._chrome_main_pid(port) == beside.pid
+        assert desktop.browser_placements([port])[port]["display"] == ":8"
+    finally:
+        for process in filter(None, (inside, beside)):
+            process.kill()
+            process.wait()

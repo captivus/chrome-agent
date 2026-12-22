@@ -334,7 +334,6 @@ def _default_display() -> str:
     """
     from .desktop import virtual_display_server
     from .owner import is_agent_session
-    from .virtual_display import is_open_to_others
 
     chosen = os.environ.get("CHROME_AGENT_DISPLAY", "").strip().lower()
     if chosen:
@@ -344,6 +343,8 @@ def _default_display() -> str:
         return chosen
     if not sys.platform.startswith("linux") or not is_agent_session():
         return "desktop"
+    from .virtual_display import is_open_to_others  # Linux only
+
     current = os.environ.get("DISPLAY")
     if current and virtual_display_server(current) and not is_open_to_others(current):
         return "desktop"  # i.e. the inherited DISPLAY, already a virtual one
