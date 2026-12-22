@@ -9,6 +9,7 @@ temporary directory, so a run never reuses or removes a real managed display.
 """
 
 import asyncio
+import json
 import os
 import shutil
 import signal
@@ -816,3 +817,39 @@ def test_a_snapshot_with_a_screen_is_read_where_there_are_no_file_locks(tmp_path
     monkeypatch.delitem(sys.modules, "chrome_agent.virtual_display")
     monkeypatch.setitem(sys.modules, "fcntl", None)
     assert snapshot.read_state(SimpleNamespace(path=str(tmp_path)), key) == state
+
+
+def test_our_own_browser_that_hides_its_network_is_kept(tmp_path):
+    """A process of this account may hide itself in /proc (it is then root's there). It may be our browser: stop must ask it
+    to close, not call it dead."""
+    from chrome_agent import registry
+    child_code = ("import ctypes, socket, sys\n"
+                  "with socket.socket(fileno=int(sys.argv[1])):\n"
+                  "    assert ctypes.CDLL(None).prctl(4, 0, 0, 0, 0) == 0\n"
+                  "    print('ready', flush=True); input()\n")
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    gone = subprocess.Popen(["true"])
+    gone.wait()
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port, fd = listener.getsockname()[1], listener.fileno()
+        child = subprocess.Popen([sys.executable, "-c", child_code, str(fd), f"--remote-debugging-port={port}", f"--user-data-dir={profile}"],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, pass_fds=(fd,))
+    try:
+        assert child.stdout.readline().strip() == "ready"
+        try:
+            os.readlink(f"/proc/{child.pid}/ns/net")
+            pytest.skip("this account may look into every process")
+        except PermissionError:
+            pass
+        entry = tmp_path / "registry.json"
+        entry.write_text(json.dumps({"demo": {"port": port, "pid": gone.pid, "user_data_dir": str(profile)}}))
+        assert registry._cdp_port_claimants(port) == {str(profile)}
+        assert registry.lookup("demo", registry_path=str(entry)).alive
+        assert "already dead" not in registry.stop("demo", registry_path=str(entry))  # it asked it to close
+    finally:
+        if child.poll() is None:
+            child.kill()
+        child.communicate(timeout=5)

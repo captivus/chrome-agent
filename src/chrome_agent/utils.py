@@ -36,11 +36,17 @@ def runs_beside_us(pid: int | str) -> bool:
 
 def on_another_network(pid: int | str) -> bool | None:
     """Whether a process found in /proc has a network of its own, as in a container: it cannot listen on a port of ours.
-    None where that may not be read (another account's process). One that has just ended listens on nothing either."""
+    None for another account's process, where that may not be read. One of this account that hides it counts as beside us: a browser
+    that may be ours is kept. One that has just ended listens on nothing either."""
     try:
         return os.readlink(f"/proc/{pid}/ns/net") != os.readlink("/proc/self/ns/net")
     except PermissionError:
-        return None
+        try:  # not the owner of /proc/PID: for a process that hides itself that is root
+            with open(f"/proc/{pid}/status") as f:
+                uids = next(line for line in f if line.startswith("Uid:")).split()[1:]
+        except (OSError, StopIteration):
+            return None
+        return False if str(os.getuid()) in uids else None
     except OSError:
         return True
 

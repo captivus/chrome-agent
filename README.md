@@ -430,6 +430,7 @@ Reading stays allowed: screenshots, the accessibility tree, layout boxes, URLs, 
 - Scrolling does not bring a control into view by itself: scroll, then look for the control again.
 - The browser on a virtual display has no real window focus, so focus is emulated for the page.
 - An Xvfb started by hand with exactly the options chrome-agent uses and a key file named after its number is taken for one of chrome-agent's: `restore` then uses any managed display instead of that number.
+- An X server that runs in a container but shares its socket file with this computer is not seen as a virtual display: a launch then opens on a display of chrome-agent's own.
 
 ## Python API
 
