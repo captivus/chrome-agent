@@ -27,7 +27,7 @@ from chrome_agent.instance_status import TARGET_ID_LENGTH
 from chrome_agent.registry import (
     InstanceInfo,
     InstanceNotFoundError,
-    deregister,
+    _editing_registry,
     register,
 )
 
@@ -567,8 +567,10 @@ def test_attach_exits_when_instance_retired(tmp_path):
         # dropped, so only the liveness path can end this session.
         assert result.pid and os.path.exists(f"/proc/{result.pid}")
 
-        # Retire the target instance while its browser keeps running.
-        assert deregister(instance_name=result.name, registry_path=reg_path) is True
+        # Retire the target instance while its browser keeps running. deregister()
+        # refuses that by itself, so the entry is taken out directly.
+        with _editing_registry(reg_path) as registry:
+            assert registry.pop(result.name, None)
 
         try:
             proc.wait(timeout=10)  # ~0.3s * 2 strikes + margin

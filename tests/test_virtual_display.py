@@ -130,6 +130,10 @@ def test_virtual_launch_is_off_the_desktop_reused_and_removed(tmp_path, display_
         while display_running(display) and time.monotonic() < deadline:
             time.sleep(0.2)
         assert not display_running(display), "the display must go with its last browser"
+        # Its keeper removes the record after the server has ended: up to 5 s later (stop_display).
+        deadline = time.monotonic() + 8
+        while os.path.exists(vd._record_path(display)) and time.monotonic() < deadline:
+            time.sleep(0.1)
         assert vd.managed_displays() == {}
         assert not os.path.exists(vd._record_path(display))
     finally:
