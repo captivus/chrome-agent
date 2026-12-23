@@ -83,3 +83,9 @@ def port_range() -> tuple[int, int] | None:
     if not 1024 <= ports[0] <= ports[1] <= 65535:
         raise RuntimeError(f"{path} must hold one range of ports such as 9500-9599, not {text.strip()[:60]!r}")
     return ports
+
+
+def port_is_ours(port: int) -> bool:
+    """Whether this account may use ``port`` for a browser: always, when it has no range."""
+    ports = port_range()
+    return ports is None or ports[0] <= port <= ports[1]

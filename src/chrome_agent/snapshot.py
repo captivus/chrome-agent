@@ -46,7 +46,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from . import desktop as desktops
-from .state_dir import STATE_DIR
+from .state_dir import STATE_DIR, port_is_ours
 from .snapcrypto import (
     DecryptingReader,
     EncryptingWriter,
@@ -1161,6 +1161,11 @@ def check_restorable(
             f"port {state['port']} is in use by another process "
             f"(pass --any-port to restore {instance} on a different port)"
         )
+    if not any_port and not port_is_ours(state["port"]):
+        return (
+            f"port {state['port']} is outside this account's browser ports "
+            f"(pass --any-port to restore {instance} on one of them)"
+        )
     virtual = state["launch"].get("virtual_display")
     if (virtual and not virtual.get("managed") and not start_display
             and not desktops.display_running(virtual["display"])):
@@ -1237,9 +1242,9 @@ def restore_version(
             )
         warnings.append(f"started virtual display {virtual['display']}")
     port = state["port"]
-    if port_is_taken(port):
+    if port_is_taken(port) or not port_is_ours(port):
         port = None  # --any-port: allocate a fresh one
-        warnings.append(f"port {state['port']} was in use; restored on a new port")
+        warnings.append(f"port {state['port']} was not available; restored on a new port")
 
     from .launcher import find_chrome_binary
     installed = _installed_chrome_version(find_chrome_binary())

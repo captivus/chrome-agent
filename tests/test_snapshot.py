@@ -293,6 +293,23 @@ def test_virtual_display_blocks_restore_until_started(store, key):
     assert snapshot.check_restorable(version, state, any_port=False, start_display=True) is None
 
 
+def test_a_saved_port_outside_the_accounts_range_is_not_used(tmp_path, monkeypatch):
+    import chrome_agent.registry as registry
+
+    monkeypatch.setattr(registry, "port_is_taken", lambda port: False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    version = snapshot.Version(name="p-01", stamp="20260901T000000Z", path="/nonexistent", info={})
+    state = {"instance": "p-01-not-running", "port": 9223, "launch": {}}
+    assert snapshot.check_restorable(version, state, any_port=False) is None, "without a range nothing changes"
+
+    (tmp_path / "chrome-agent").mkdir()
+    (tmp_path / "chrome-agent" / "ports").write_text("9500-9599\n")
+    problem = snapshot.check_restorable(version, state, any_port=False)
+    assert "9223 is outside" in problem and "--any-port" in problem
+    assert snapshot.check_restorable(version, state, any_port=True) is None
+    assert snapshot.check_restorable(version, {**state, "port": 9500}, any_port=False) is None
+
+
 # -- restore --as -------------------------------------------------------------
 
 def test_rename_blocks_restore_when_new_name_is_running(tmp_path, monkeypatch):
