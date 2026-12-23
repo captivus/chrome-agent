@@ -11,6 +11,7 @@ isolation.
 """
 
 import contextlib
+import errno
 import fnmatch
 import json
 import logging
@@ -274,14 +275,57 @@ def _editing_registry(registry_path: str):
         _save_registry(registry, registry_path)
 
 
+def _listening_sockets() -> list[tuple[str, int, str]] | None:
+    """Every TCP listener as (address in /proc's hex form, port, inode), or None without /proc/net."""
+    found = []
+    readable = False
+    for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            with open(table) as f:
+                next(f, None)
+                for line in f:
+                    fields = line.split()
+                    if len(fields) >= 10 and fields[3] == "0A":  # 0A = LISTEN
+                        addr, _, port = fields[1].partition(":")
+                        found.append((addr, int(port, 16), fields[9]))
+            readable = True
+        except OSError:
+            continue  # no IPv6, or no /proc at all
+    return found if readable else None
+
+
+_IPV4_LOCAL = ("0100007F", "00000000")  # 127.0.0.1, 0.0.0.0
+_IPV6_LOCAL = ("00000000000000000000000001000000", "0" * 32,  # ::1, ::
+               "0000000000000000FFFF00000100007F")  # ::ffff:127.0.0.1
+
+
 def _port_is_listening(port: int) -> bool:
-    """Quick socket check for an active listener on a port."""
-    try:
-        sock = socket.create_connection(("localhost", port), timeout=0.25)
-        sock.close()
-        return True
-    except (ConnectionRefusedError, OSError):
-        return False
+    """Whether anything listens on a port at localhost, found out without connecting.
+
+    The port may be another browser's, and a connection to it is not harmless:
+    whoever watches that browser (a login helper with a password in the page)
+    must take any connection for a possible reader.
+    """
+    listeners = _listening_sockets()
+    if listeners is not None:
+        return any(lport == port and addr in _IPV4_LOCAL + _IPV6_LOCAL for addr, lport, _ in listeners)
+    # No /proc (macOS): an address that is listened on cannot be bound. The
+    # wildcards are tried too, as BSD lets 127.0.0.1 be bound beside a 0.0.0.0
+    # listener. SO_REUSEADDR so that a port with only closed connections
+    # (TIME_WAIT) is free; on Windows it would mean "share the port" instead.
+    for family, host in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET, "0.0.0.0"),
+                         (socket.AF_INET6, "::1"), (socket.AF_INET6, "::")):
+        try:
+            with socket.socket(family, socket.SOCK_STREAM) as sock:
+                if os.name == "posix":
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                if family == socket.AF_INET6:
+                    sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+                sock.bind((host, port))
+        except OSError as e:
+            if e.errno == errno.EADDRINUSE:
+                return True
+    return False
 
 
 def _cdp_port_claimants(port: int) -> set[str]:
@@ -340,21 +384,7 @@ def _listening_inodes(port: int) -> set[str]:
     127.0.0.1, so only the IPv4 listener matters: a browser that lost the
     bind for 127.0.0.1 falls back to [::1] and is unreachable here.
     """
-    inodes: set[str] = set()
-    want = f"{port:04X}"
-    try:
-        with open("/proc/net/tcp") as f:
-            next(f, None)
-            for line in f:
-                fields = line.split()
-                if len(fields) < 10 or fields[3] != "0A":  # 0A = LISTEN
-                    continue
-                addr, _, lport = fields[1].partition(":")
-                if lport == want and addr in ("0100007F", "00000000"):
-                    inodes.add(fields[9])
-    except OSError:
-        pass
-    return inodes
+    return {inode for addr, lport, inode in _listening_sockets() or () if lport == port and addr in _IPV4_LOCAL}
 
 
 def port_listener_is_foreign(port: int) -> bool:

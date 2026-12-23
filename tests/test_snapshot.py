@@ -162,8 +162,8 @@ def test_reserved_ports_follow_latest_batch(store, tmp_path, monkeypatch):
 
 
 def test_allocate_port_skips_reserved():
-    port = allocate_port(registry={}, reserved={9222, 9223})
-    assert port not in (9222, 9223)
+    port = allocate_port(registry={}, reserved={9600, 9601})
+    assert port not in (9600, 9601)
 
 
 def test_register_with_name_override_and_launch_record(tmp_path):

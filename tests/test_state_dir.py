@@ -128,6 +128,8 @@ def ports(tmp_path, monkeypatch):
 
 def test_no_setting_means_the_usual_ports(ports, monkeypatch):
     from chrome_agent import registry
+    monkeypatch.setattr(registry, "BASE_PORT", 9222)  # conftest.py moves the tests off the usual ports
+    monkeypatch.setattr(registry, "MAX_PORT", 9322)
     monkeypatch.setattr(registry, "port_is_taken", lambda port: port < 9321)
     assert state_dir.port_range() is None
     assert registry.allocate_port({}) == 9321
