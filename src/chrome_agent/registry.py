@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .state_dir import STATE_DIR, port_range
+from .state_dir import STATE_DIR
 from .utils import process_is_ours
 
 logger = logging.getLogger(__name__)
@@ -508,6 +508,7 @@ def allocate_port(registry: dict, reserved: set[int] | None = None) -> int:
     and ``reserved`` ports (those a saved session will be restored onto).
     Raises RuntimeError if no ports available in range.
     """
+    from .state_dir import port_range
     used_ports = set(reserved or ())
     for entry in registry.values():
         # Identity check, not bare existence: a ghost entry whose namespace-local
