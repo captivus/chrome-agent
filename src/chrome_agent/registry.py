@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .state_dir import STATE_DIR
+from .state_dir import STATE_DIR, port_range
 from .utils import process_is_ours
 
 logger = logging.getLogger(__name__)
@@ -492,8 +492,17 @@ def _derive_unique_name(base_name: str, registry: dict) -> str:
         suffix += 1
 
 
+def port_is_taken(port: int) -> bool:
+    """Whether anything listens on ``port``, also where this account may not connect.
+
+    A firewall that keeps accounts apart refuses the connection, which looks
+    like a free port. ``/proc/net/tcp`` lists every account's listeners.
+    """
+    return _port_is_listening(port) or bool(_listening_inodes(port))
+
+
 def allocate_port(registry: dict, reserved: set[int] | None = None) -> int:
-    """Find the next available port starting from BASE_PORT.
+    """Find the next available port in this account's range (see state_dir.py).
 
     Skips ports used by live registry entries, ports with active listeners,
     and ``reserved`` ports (those a saved session will be restored onto).
@@ -508,13 +517,12 @@ def allocate_port(registry: dict, reserved: set[int] | None = None) -> int:
         if process_is_ours(pid=entry["pid"], expected_start=entry.get("pid_start")):
             used_ports.add(entry["port"])
 
-    port = BASE_PORT
-    while port < MAX_PORT:
-        if port not in used_ports and not _port_is_listening(port):
+    first, last = port_range() or (BASE_PORT, MAX_PORT - 1)
+    for port in range(first, last + 1):
+        if port not in used_ports and not port_is_taken(port):
             return port
-        port += 1
 
-    raise RuntimeError(f"No available ports in range {BASE_PORT}-{MAX_PORT}")
+    raise RuntimeError(f"No available ports in range {first}-{last}")
 
 
 def register(

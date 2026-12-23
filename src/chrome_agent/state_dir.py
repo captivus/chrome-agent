@@ -7,6 +7,10 @@ Now an account keeps using ``/tmp/chrome-agent`` when it is its own (or nobody
 has it yet), and otherwise gets ``~/.local/state/chrome-agent``, private to it
 (in its home, because anyone could create a guessable name in ``/tmp`` first).
 ``CHROME_AGENT_DIR`` overrides both.
+
+An account can also have browser ports of its own: ``~/.config/chrome-agent/ports``
+with one line such as ``9500-9599``. A file, because a login, cron and a service
+all find it, where an environment variable would have to be set in each.
 """
 
 import os
@@ -54,3 +58,28 @@ def account_dir(shared: str, env: str) -> str:
 
 
 STATE_DIR = account_dir("/tmp/chrome-agent", "CHROME_AGENT_DIR")
+
+
+def port_range() -> tuple[int, int] | None:
+    """First and last port for this account's browsers, or None when none is set.
+
+    A setting that cannot be read raises: falling back to the usual ports could
+    put a browser where only another account may connect.
+    """
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    path = os.path.join(base, "chrome-agent", "ports")
+    try:
+        with open(path) as f:
+            text = f.read()
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError) as exc:
+        raise RuntimeError(f"Cannot read this account's browser ports: {exc}") from exc
+    first, _, last = text.strip().partition("-")
+    try:
+        ports = int(first), int(last)
+    except ValueError:
+        ports = 0, 0
+    if not 1024 <= ports[0] <= ports[1] <= 65535:
+        raise RuntimeError(f"{path} must hold one range of ports such as 9500-9599, not {text.strip()[:60]!r}")
+    return ports

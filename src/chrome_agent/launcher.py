@@ -390,7 +390,14 @@ async def launch_browser(
             await asyncio.sleep(0.2)
         else:
             # Timeout -- kill the process and fail
+            from .registry import port_is_taken
+            served = port_is_taken(port)
             process.kill()
+            if served:
+                raise TimeoutError(
+                    f"Port {port} is in use, but this account cannot connect to it. If a firewall gives "
+                    f"each account its own ports, name this account's in ~/.config/chrome-agent/ports"
+                )
             raise TimeoutError("Browser did not start within 30 seconds")
 
         # The port answering is not proof it is OUR Chrome answering (a port
