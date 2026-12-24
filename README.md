@@ -480,7 +480,7 @@ chrome-agent launch --fingerprint profile.json
 
 Spoofs the user agent (HTTP header and JavaScript), viewport, language, and timezone via Chrome launch flags -- persistent across navigations, with no JavaScript injection.
 
-It deliberately does **not** patch `navigator.webdriver`, `navigator.platform`, `navigator.vendor`, or `window.chrome`. An empirical detection audit found those JS overrides are each independently detectable and make the browser *more* detectable, not less: they flip bot.sannysoft.com's WebDriver test from pass to fail (the override makes `navigator.webdriver` an own property) and raise CreepJS's headless score. A plain CDP-attached Chrome already reports the native `navigator.webdriver === false` and keeps the genuine `window.chrome` shape, so the cleanest profile is one that leaves the JS environment untouched. A profile's `platform`/`vendor` should match the host OS (they are retained in the schema but not spoofed). Note that WebRTC can still leak the real IP regardless of profile.
+It deliberately does **not** patch `navigator.webdriver`, `navigator.platform`, `navigator.vendor`, or `window.chrome`. An empirical detection audit found those JS overrides are each independently detectable and make the browser *more* detectable, not less: they flip bot.sannysoft.com's WebDriver test from pass to fail (the override makes `navigator.webdriver` an own property) and raise CreepJS's headless score. A plain CDP-attached Chrome already reports the native `navigator.webdriver === false` and keeps the genuine `window.chrome` shape, so the cleanest profile is one that leaves the JS environment untouched. A profile's `platform`/`vendor` should match the host OS (they are retained in the schema but not spoofed). A profile does not hide your address: that takes a proxy (see Using a Proxy).
 
 Headless mode has one giveaway that has nothing to do with fingerprinting: Chrome puts `HeadlessChrome/` in the User-Agent (`...HeadlessChrome/151.0.0.0 Safari/537.36`), and some sites block on that string alone. A profile's `userAgent` replaces it. For a lighter fix, derive the ordinary UA from a running headless instance and relaunch with only that flag:
 
@@ -491,6 +491,23 @@ chrome-agent launch --headless -- "--user-agent=$UA"
 ```
 
 Derived this way, the version and platform always match the installed Chrome; a hardcoded UA drifts out of step on the next update, and a UA claiming a different version than the browser is its own signal.
+
+## Using a Proxy
+
+Chrome flags after `--` go to Chrome, a proxy among them:
+
+```bash
+chrome-agent launch -- --proxy-server=http://HOST:PORT
+```
+
+An HTTP proxy carries no UDP, so Chrome's WebRTC would go round it, and a page could read your computer's own public address. When you name a proxy (`--proxy-server`, `--proxy-pac-url` or `--proxy-auto-detect`), chrome-agent therefore adds `--webrtc-ip-handling-policy=disable_non_proxied_udp`, which keeps WebRTC to the proxy. Versions before 0.9.1 did not: upgrade if you use a proxy.
+
+What this does not cover:
+
+- **Traffic you allow to go direct.** With `--proxy-bypass-list`, or a `direct://` entry in the proxy list, Chrome reaches those addresses without the proxy, and WebRTC over TCP may do the same.
+- **Local addresses.** Chrome always opens `localhost` and link-local (`169.254.x.x`) addresses without the proxy. They do not leave your own network.
+- **`--no-proxy-server` beside a proxy flag.** Chrome then goes direct, but WebRTC stays restricted, so a call or a WebRTC test may fail. Leave the proxy flag out instead.
+- **Your own `--webrtc-ip-handling-policy`.** It replaces the one chrome-agent adds.
 
 ## For AI Agents
 
