@@ -15,7 +15,7 @@ import sys
 import warnings
 
 from .cdp_client import CDPClient, get_ws_url
-from .errors import CDPError, NoPageError
+from .errors import CDPError, NoPageError, EndConnection
 from .instance_status import TARGET_ID_LENGTH
 from .registry import (
     InstanceInfo,
@@ -337,7 +337,11 @@ async def run_attach(
             """Create a handler that emits JSON to stdout."""
             def handler(params):
                 line = json.dumps({"method": event_name, "params": params})
-                print(line, flush=True)
+                try:
+                    print(line, flush=True)
+                except (OSError, ValueError) as exc:
+                    # Whoever read this output has gone (`attach ... | head`): so do we.
+                    raise EndConnection(f"output closed: {exc}") from exc
             return handler
 
         async def _subscribe(event_name: str) -> None:

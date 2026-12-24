@@ -8,14 +8,30 @@ import asyncio
 import os
 import shutil
 import signal
+import sys
 from pathlib import Path
 
 import pytest
 
+from chrome_agent import registry
 from chrome_agent.launcher import launch_browser
 
 FIXTURE_PATH = Path(__file__).parent / "fixture.html"
 CDP_PORT = 9333  # Use a non-default port to avoid conflicts
+
+# Real browsers on this machine live on chrome-agent's normal ports. The tests
+# allocate from a range of their own, and nothing in this process may connect
+# to a normal one, whatever a test (or the code under test) tries.
+LIVE_PORTS = range(registry.BASE_PORT, registry.MAX_PORT)
+registry.BASE_PORT, registry.MAX_PORT = 9600, 9700
+
+
+def _refuse_live_ports(event, args):
+    if event == "socket.connect" and isinstance(args[1], tuple) and args[1][1] in LIVE_PORTS:
+        raise ConnectionRefusedError(f"a test tried to connect to port {args[1][1]}, which a real browser may be using")
+
+
+sys.addaudithook(_refuse_live_ports)
 
 
 @pytest.fixture(scope="session")

@@ -14,7 +14,7 @@ import signal
 import sys
 
 from .cdp_client import CDPClient, get_ws_url
-from .errors import CDPError
+from .errors import CDPError, EndConnection
 
 # Matches valid CDP method format: Domain.method
 _METHOD_RE = re.compile(r"^[A-Z][a-zA-Z0-9]*\.[a-zA-Z]+$")
@@ -77,7 +77,10 @@ async def run_session(
         """Create a callback that forwards CDP events to stdout."""
         def forward(params: dict) -> None:
             if event_name in subscribed_events:
-                _emit({"method": event_name, "params": params}, writer=output_stream)
+                try:
+                    _emit({"method": event_name, "params": params}, writer=output_stream)
+                except (OSError, ValueError) as exc:
+                    raise EndConnection(f"output closed: {exc}") from exc
                 # Note: can't await drain here (sync callback), but line-buffered output
                 # is sufficient for Monitor tool integration
         return forward

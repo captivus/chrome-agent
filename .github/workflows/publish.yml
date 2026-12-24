@@ -10,6 +10,8 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.13.0"
       - name: Verify tag matches package version
         run: |
           TAG="${GITHUB_REF_NAME#v}"
@@ -19,6 +21,8 @@ jobs:
             exit 1
           fi
       - run: uv build
+      - name: Verify source distribution uses pax
+        run: python3 scripts/check-sdist-pax.py dist/*.tar.gz
       - uses: actions/upload-artifact@v7
         with:
           name: dist

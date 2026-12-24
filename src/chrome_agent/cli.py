@@ -263,6 +263,10 @@ def _print_static_usage() -> None:
     print("  launch [--display virtual|desktop] [--keep] [--headless] [--port PORT]")
     print("         [--audio silent|speakers] [--mic silent|real]")
     print("         [--fingerprint PATH] [--no-window-border] [--quiet-page] [--workspace N|spare]")
+    print("         [--webgl software|card]  WebGL for a site that refuses a browser without it. Use software.")
+    print("             Off by default. Chromium: \"SwiftShader is a high security risk due to JIT-ed code running")
+    print("             in Chromium's GPU process\"; it \"is not intended for running untrusted content\".")
+    print("             Use a throwaway browser, never one with a signed-in session.")
     print("         [-- CHROME_ARGS]                                       Launch Chrome")
     print("  status [<instance>]                                    List instances: display, owner, tabs")
     print("  status --unregistered                                  List chrome-agent browsers missing from the registry")
@@ -387,13 +391,14 @@ def _parse_display(args: list[str], i: int) -> str:
 
 async def _run_launch(args: list[str]) -> None:
     """Launch a browser with CDP enabled."""
-    from .launcher import BrowserNotFoundError, launch_browser
+    from .launcher import WEBGL_ARGS, BrowserNotFoundError, launch_browser
     from .owner import describe, find_owner
 
     fingerprint_path = None
     headless = False
     port_override = None
     window_border = True
+    webgl = None
     quiet_page = False
     display = None
     keep = False
@@ -434,6 +439,9 @@ async def _run_launch(args: list[str]) -> None:
         elif args[i] == "--headless":
             headless = True
             i += 1
+        elif args[i] == "--webgl":
+            webgl = _parse_choice(args, i, tuple(WEBGL_ARGS))
+            i += 2
         elif args[i] == "--no-window-border":
             window_border = False
             i += 1
@@ -465,6 +473,7 @@ async def _run_launch(args: list[str]) -> None:
             headless=headless,
             extra_args=extra_args,
             window_border=window_border,
+            **({"webgl": webgl} if webgl else {}),
             display=display,
             owner=owner,
             audio=audio,

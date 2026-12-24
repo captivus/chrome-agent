@@ -114,3 +114,57 @@ def test_a_port_served_by_another_account_is_told_apart(monkeypatch):
         monkeypatch.setattr(os, "getuid", lambda uid=os.getuid(): uid + 1)
         assert port_listener_is_foreign(port)
     assert not port_listener_is_foreign(port)
+
+
+# --- browser ports of an account ---
+
+
+@pytest.fixture
+def ports(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    (tmp_path / "config" / "chrome-agent").mkdir(parents=True)
+    return tmp_path / "config" / "chrome-agent" / "ports"
+
+
+def test_no_setting_means_the_usual_ports(ports, monkeypatch):
+    from chrome_agent import registry
+    monkeypatch.setattr(registry, "BASE_PORT", 9222)  # conftest.py moves the tests off the usual ports
+    monkeypatch.setattr(registry, "MAX_PORT", 9322)
+    monkeypatch.setattr(registry, "port_is_taken", lambda port: port < 9321)
+    assert state_dir.port_range() is None
+    assert registry.allocate_port({}) == 9321
+    monkeypatch.setattr(registry, "port_is_taken", lambda port: True)
+    with pytest.raises(RuntimeError, match="9222-9321"):
+        registry.allocate_port({})
+
+
+def test_an_account_stays_in_its_range(ports, monkeypatch):
+    from chrome_agent import registry
+    ports.write_text("9500-9501\n")
+    taken = {9500}
+    monkeypatch.setattr(registry, "port_is_taken", lambda port: port in taken)
+    assert registry.allocate_port({}) == 9501
+    taken.add(9501)
+    with pytest.raises(RuntimeError, match="9500-9501"):
+        registry.allocate_port({})
+
+
+@pytest.mark.parametrize("text", ["", "9500", "9599-9500", "80-90", "9500-70000", "nine"])
+def test_a_range_that_cannot_be_read_is_an_error_not_the_usual_ports(ports, text):
+    ports.write_text(text)
+    with pytest.raises(RuntimeError, match="9500-9599"):
+        state_dir.port_range()
+
+
+@pytest.mark.skipif(not os.path.exists("/proc/net/tcp"), reason="Linux only")
+def test_a_port_that_refuses_us_but_is_listened_on_is_taken(monkeypatch):
+    """What a firewall between accounts does: the connection is refused though a browser is there."""
+    import socket
+    from chrome_agent import registry
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        s.listen()
+        port = s.getsockname()[1]
+        monkeypatch.setattr(registry, "_port_is_listening", lambda port: False)
+        assert registry.port_is_taken(port)
+    assert not registry.port_is_taken(port)

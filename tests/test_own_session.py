@@ -32,6 +32,8 @@ pytestmark = pytest.mark.skipif(
 CHILD = """
 import asyncio, json, sys
 import chrome_agent.launcher as launcher
+from chrome_agent import registry
+registry.BASE_PORT, registry.MAX_PORT = 9600, 9700  # as in conftest.py: not real browsers' ports
 info = asyncio.run(launcher.launch_browser(registry_path=sys.argv[1], instance_name="own-session-01",
     working_dir=sys.argv[2], display="virtual", profile_dir=sys.argv[3]))
 print(json.dumps({"port": getattr(info, "port", None) or info["port"]}), flush=True)

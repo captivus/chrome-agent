@@ -114,6 +114,39 @@ def _platform_candidates() -> list[str]:
 OFFSCREEN_ARGS = ("--disable-backgrounding-occluded-windows",)
 
 
+# An HTTP proxy carries no UDP, so WebRTC goes round it: straight from this
+# computer to whatever STUN or TURN server a page names, showing the page the
+# address the proxy was meant to hide. With this policy WebRTC may use the
+# proxy only. Chrome still opens localhost and link-local (169.254.x.x)
+# addresses without the proxy: those never leave the local network.
+PROXIED_ARGS = ("--webrtc-ip-handling-policy=disable_non_proxied_udp",)
+PROXY_SWITCHES = ("proxy-server", "proxy-pac-url", "proxy-auto-detect")
+
+
+# On a virtual display Chrome gives pages no WebGL. Some sites refuse such a browser: measured
+# 2026-12-23 on a full-page Cloudflare check, where four addresses that refused it let the same
+# browser in once it had WebGL. Off by default, because Chromium calls software WebGL (SwiftShader)
+# a high security risk, not meant for untrusted pages (its docs/gpu/swiftshader.md). "card" draws
+# with the graphics card through Vulkan and overrides Chrome's list of blocked drivers.
+WEBGL_ARGS = {
+    "software": ("--enable-unsafe-swiftshader",),
+    "card": ("--ignore-gpu-blocklist", "--use-angle=vulkan"),
+}
+
+
+def names_a_proxy(chrome_args: list[str] | None) -> bool:
+    """Whether Chrome would take a proxy from these arguments. Read as Chrome reads them: outer
+    whitespace trimmed, one dash or two, and nothing after a bare ``--`` is a switch."""
+    for arg in chrome_args or []:
+        arg = arg.strip()
+        if arg == "--":
+            return False
+        name = arg.partition("=")[0]
+        if name.startswith("-") and name.removeprefix("-").removeprefix("-") in PROXY_SWITCHES:
+            return True
+    return False
+
+
 def offscreen_display(display: str | None) -> bool:
     """Whether ``display`` is a virtual X server (an Xvfb), off the user's screen."""
     if not display or not sys.platform.startswith("linux"):
@@ -131,6 +164,7 @@ async def launch_browser(
     registry_path: str | None = None,
     extra_args: list[str] | None = None,
     window_border: bool = True,
+    webgl: str | None = None,
     profile_dir: str | None = None,
     instance_name: str | None = None,
     desktop: int | None = None,
@@ -158,6 +192,9 @@ async def launch_browser(
     derived from the working directory), ``desktop`` is the virtual desktop to
     place the window on (instead of the launching terminal's), and
     ``env_overrides`` restores environment such as a fingerprint's TZ.
+
+    ``webgl`` ("software" or "card") gives pages WebGL on a virtual display;
+    None, the default, leaves Chrome as it is (see WEBGL_ARGS).
 
     ``display`` places a headed browser: "virtual" puts it on a virtual X
     display chrome-agent manages (see virtual_display.py), "desktop" or None
@@ -333,6 +370,17 @@ async def launch_browser(
             # launch record: a move to the desktop must not inherit it.
             insert_chrome_args(args, OFFSCREEN_ARGS)
 
+        if webgl:
+            # Not recorded: a saved session, which may be signed in to an
+            # account, must come back without it.
+            insert_chrome_args(args, WEBGL_ARGS[webgl])
+
+        if names_a_proxy(extra_args):
+            # Not recorded: a restore passes the proxy flag again, and so gets
+            # this again. A caller's own policy comes later in the arguments,
+            # and Chrome takes the last one.
+            insert_chrome_args(args, PROXIED_ARGS)
+
         # Sound (see audio.py): chosen per launch and not recorded in the launch
         # record, so a restore or move is silent unless it opts in again. Its
         # switches go in last, so they come first after the executable. The
@@ -374,6 +422,19 @@ async def launch_browser(
         logger.info("Launched Chrome PID %d on port %d", process.pid, port)
 
         # Phase 5: Wait for CDP port to be ready
+        from .registry import port_listener_is_foreign, port_listener_profile
+
+        def refuse_another_browser() -> None:
+            holder = port_listener_profile(port)
+            if (holder is not None and holder != session_dir) or port_listener_is_foreign(port):
+                process.kill()
+                if profile_dir is None:
+                    shutil.rmtree(session_dir, ignore_errors=True)
+                raise RuntimeError(
+                    f"Port {port} is served by a different browser ({holder or 'unknown profile'}); "
+                    f"this launch's Chrome could not take it. Launch again without --port, or pick a free port."
+                )
+
         deadline = asyncio.get_event_loop().time() + 30.0
         status = None
         while asyncio.get_event_loop().time() < deadline:
@@ -384,28 +445,28 @@ async def launch_browser(
                     f"Chrome exited immediately with code {process.returncode}. "
                     f"stderr: {stderr_output[:500]}"
                 )
+            # The port may be served by another browser (a port given with
+            # --port, or a launch by an older chrome-agent without the lock).
+            # Looked at before connecting, as that browser is not ours to
+            # touch, and again after, as the port answering is not proof it is
+            # OUR Chrome answering: never register another browser's port.
+            refuse_another_browser()
             status = check_cdp_port(port=port)
             if status.listening:
+                refuse_another_browser()
                 break
             await asyncio.sleep(0.2)
         else:
             # Timeout -- kill the process and fail
+            from .registry import port_is_taken
+            served = port_is_taken(port)
             process.kill()
+            if served:
+                raise TimeoutError(
+                    f"Port {port} is in use, but this account cannot connect to it. If a firewall gives "
+                    f"each account its own ports, name this account's in ~/.config/chrome-agent/ports"
+                )
             raise TimeoutError("Browser did not start within 30 seconds")
-
-        # The port answering is not proof it is OUR Chrome answering (a port
-        # given with --port, or a launch by an older chrome-agent without the
-        # lock). Refuse to register another browser's port as ours.
-        from .registry import port_listener_is_foreign, port_listener_profile
-        holder = port_listener_profile(port)
-        if (holder is not None and holder != session_dir) or port_listener_is_foreign(port):
-            process.kill()
-            if profile_dir is None:
-                shutil.rmtree(session_dir, ignore_errors=True)
-            raise RuntimeError(
-                f"Port {port} is served by a different browser ({holder or 'unknown profile'}); "
-                f"this launch's Chrome could not take it. Launch again without --port, or pick a free port."
-            )
     except BaseException:
         if guard is not None:
             guard.abandon()
