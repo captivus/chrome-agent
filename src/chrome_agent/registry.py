@@ -1033,7 +1033,7 @@ def stop(
 
 def _same_browser(entry: dict | None, known: dict) -> bool:
     """Whether a registry entry is still that of the browser we knew. Names are reused, also while we wait."""
-    return entry is not None and all(entry.get(k) == known.get(k) for k in ("pid", "pid_start", "user_data_dir"))
+    return entry is not None and all((entry.get(k) or "") == (known.get(k) or "") for k in ("pid", "pid_start", "user_data_dir"))
 
 
 def _forget(info: InstanceInfo, path: str) -> None:

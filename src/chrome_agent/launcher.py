@@ -15,7 +15,7 @@ import sys
 import tempfile
 
 from .connection import check_cdp_port
-from .registry import REGISTRY_PATH, InstanceInfo, allocate_port, register, cleanup
+from .registry import _profile_in_use, REGISTRY_PATH, InstanceInfo, allocate_port, register, cleanup
 from .registry import _load_registry, _resolve_path
 from .state_dir import STATE_DIR
 from .utils import process_is_ours, process_is_running, process_start_time
@@ -641,6 +641,10 @@ def cleanup_sessions(
             if entry == "registry.json" or entry.endswith(".tmp"):
                 continue
             if session_dir in tracked_dirs:
+                continue
+            # The lock file can be missing under a running browser (one whose
+            # directory was deleted once and made again): ask the processes too.
+            if _profile_in_use(session_dir) is not None:
                 continue
 
             lock_file = os.path.join(session_dir, "SingletonLock")

@@ -720,3 +720,25 @@ def test_a_profile_in_use_is_kept_when_another_browser_took_the_port(tmp_path, s
     helper.kill()
     helper.wait()
     assert reg.cleanup(registry_path=reg_path) == ["b-01"] and not mine.exists()
+
+
+@needs_proc
+def test_sweep_keeps_an_unlisted_profile_without_a_lock_while_a_browser_runs_on_it(tmp_path, session_root, stand_in):
+    from chrome_agent.launcher import cleanup_sessions
+
+    reg_path, profile = str(tmp_path / "registry.json"), session_root / "session-unlisted"
+    browser = stand_in(_free_port(), profile)
+    cleanup_sessions(registry_path=reg_path)
+    assert (profile / "Cookies").exists()
+    browser.kill()
+    browser.wait()
+    cleanup_sessions(registry_path=reg_path)
+    assert not profile.exists()
+
+
+def test_an_old_entry_without_a_profile_can_be_forgotten(tmp_path):
+    reg_path = str(tmp_path / "registry.json")
+    with open(reg_path, "w") as f:
+        json.dump({"b-01": {"port": _free_port(), "pid": _dead_pid()}}, f)
+    assert "already dead" in stop("b-01", registry_path=reg_path)
+    assert reg._load_registry(reg_path) == {}
