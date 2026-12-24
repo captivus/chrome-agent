@@ -459,17 +459,53 @@ def port_listener_profile(port: int) -> str | None:
     return None
 
 
+def _names_profile(pid: int | str, user_data_dir: str) -> bool:
+    """Whether a process was started on this profile.
+
+    A command that only mentions the profile somewhere in its text (a shell, a
+    search) was not: the flag must be an argument of its own, or stand in the
+    single string that Chrome makes of its command line.
+    """
+    flag = f"--user-data-dir={user_data_dir}"
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            args = f.read().rstrip(b"\0").decode(errors="replace").split("\0")
+    except OSError:
+        return False
+    return flag in args if len(args) > 1 else f" {flag} " in f"{args[0]} "
+
+
+def _port_holders(port: int) -> list[str]:
+    """The processes that hold the listening socket of ``port``, whatever their command lines say; [] if it cannot be told."""
+    targets = {f"socket:[{i}]" for i in _listening_inodes(port)}
+    found = []
+    for entry in os.listdir("/proc") if targets else ():
+        if not entry.isdigit():
+            continue
+        try:
+            for fd in os.listdir(f"/proc/{entry}/fd"):
+                try:
+                    if os.readlink(f"/proc/{entry}/fd/{fd}") in targets:
+                        found.append(entry)
+                        break
+                except OSError:
+                    continue
+        except OSError:
+            continue
+    return found
+
+
 def _port_serves(port: int, user_data_dir: str) -> bool:
     """Whether it is OUR browser that answers on ``port``, as far as can be told.
 
-    Two browsers may name one port, and only one serves it: the one that holds
-    the listening socket. Where the holder cannot be read, a second claimant
-    leaves it open, and then the port is not taken for ours. No evidence at all
-    (no ``/proc``) counts as ours.
+    Only the process that holds the listening socket counts: another browser
+    may name the same port, or serve it without naming it. Where the holder
+    cannot be read, a second claimant leaves it open, and then the port is not
+    taken for ours. No evidence at all (no ``/proc``) counts as ours.
     """
-    holder = port_listener_profile(port)
-    if holder is not None:
-        return holder == user_data_dir
+    holders = _port_holders(port)
+    if holders:
+        return any(_names_profile(pid, user_data_dir) for pid in holders)
     if port_listener_is_foreign(port):
         return False
     return _cdp_port_claimants(port=port) <= {user_data_dir}
@@ -478,28 +514,16 @@ def _port_serves(port: int, user_data_dir: str) -> bool:
 def _profile_in_use(user_data_dir: str) -> int | None:
     """A process beside us that was started on this profile, or None (also without ``/proc``).
 
-    The recorded PID may be that of a wrapper that ended long ago. A command
-    that only mentions the profile somewhere in its text (a shell, a search)
-    is not counted: the flag must be an argument of its own, or stand in the
-    single string that Chrome makes of its command line.
+    The recorded PID may be that of a wrapper that ended long ago.
     """
     if not user_data_dir:
         return None
-    flag = f"--user-data-dir={user_data_dir}"
     try:
         entries = os.listdir("/proc")
     except OSError:
         return None
     for entry in entries:
-        if not entry.isdigit():
-            continue
-        try:
-            with open(f"/proc/{entry}/cmdline", "rb") as f:
-                args = f.read().rstrip(b"\0").decode(errors="replace").split("\0")
-        except OSError:
-            continue
-        named = flag in args if len(args) > 1 else f" {flag} " in f"{args[0]} "
-        if named and runs_beside_us(entry):
+        if entry.isdigit() and _names_profile(entry, user_data_dir) and runs_beside_us(entry):
             return int(entry)
     return None
 
@@ -529,7 +553,7 @@ def _instance_is_alive(
        port can since have been claimed by a *different* instance's browser
        (observed in practice) or an unrelated service. Attribute the
        listener via ``_cdp_port_claimants``; alive only if *this* entry's
-       profile dir is among the claimants. This also keeps the snap/wrapper
+       profile dir is among the claimants, or still in use otherwise. This also keeps the snap/wrapper
        fork case alive (recorded PID exits immediately, real browser claims
        the port with our profile).
     4. **Unattributable listener** -- no ``/proc`` evidence either way:
@@ -543,7 +567,7 @@ def _instance_is_alive(
     claimants = _cdp_port_claimants(port=port)
     if not claimants:
         return True
-    return bool(user_data_dir) and user_data_dir in claimants
+    return bool(user_data_dir) and (user_data_dir in claimants or _profile_in_use(user_data_dir) is not None)
 
 
 def _derive_base_name(working_dir: str) -> str:

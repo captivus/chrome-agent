@@ -586,13 +586,14 @@ def stand_in(tmp_path):
     """Start stand-ins for browsers that name a port and a profile; ``answer`` makes one serve the port, and note what it is asked."""
     started = []
 
-    def start(port, profile, answer=None):
+    def start(port, profile, answer=None, names_port=None):
         profile.mkdir(exist_ok=True)
         (profile / "Cookies").write_text("signed in")
         code = ["-c", _SERVES, str(port), str(tmp_path / f"asked-{profile.name}"), answer] if answer else [
             "-c", "import time; print('up', flush=True); time.sleep(60)"]
         proc = subprocess.Popen(
-            [sys.executable, *code, f"--remote-debugging-port={port}", f"--user-data-dir={profile}"], stdout=subprocess.PIPE)
+            [sys.executable, *code, f"--remote-debugging-port={port if names_port is None else names_port}",
+             f"--user-data-dir={profile}"], stdout=subprocess.PIPE)
         started.append(proc)
         proc.stdout.readline()
         return proc
@@ -648,9 +649,10 @@ def test_a_command_that_only_mentions_a_profile_does_not_use_it(tmp_path):
 
 
 @needs_proc
-def test_stop_asks_only_the_browser_that_holds_the_port(tmp_path, stand_in, quick):
+@pytest.mark.parametrize("names_port", [None, 0])  # 0: Chrome chose the port itself, so its command line does not tell
+def test_stop_asks_only_the_browser_that_holds_the_port(tmp_path, stand_in, quick, names_port):
     port, reg_path = _free_port(), str(tmp_path / "registry.json")
-    other = stand_in(port, tmp_path / "other", "yes")
+    other = stand_in(port, tmp_path / "other", "yes", names_port)
     mine = stand_in(port, tmp_path / "mine")
     _write_entry(reg_path, "b-01", pid=mine.pid, port=port, user_data_dir=str(tmp_path / "mine"))
     assert "terminated by PID" in stop("b-01", registry_path=reg_path)
@@ -703,3 +705,18 @@ def test_a_browser_that_never_answers_does_not_hold_up_stop(tmp_path, stand_in, 
     began = time.monotonic()
     assert "Stopped" in stop("b-01", registry_path=reg_path)
     assert time.monotonic() - began < 15 and browser.wait(timeout=5) is not None
+
+
+@needs_proc
+def test_a_profile_in_use_is_kept_when_another_browser_took_the_port(tmp_path, stand_in, quick):
+    port, mine, reg_path = _free_port(), tmp_path / "mine", str(tmp_path / "registry.json")
+    other = stand_in(port, tmp_path / "other", "yes")
+    helper = stand_in(1, mine)
+    _write_entry(reg_path, "b-01", pid=_dead_pid(), port=port, user_data_dir=str(mine))
+    assert reg.cleanup(registry_path=reg_path) == []
+    with pytest.raises(reg.StillRunningError, match=str(helper.pid)):
+        stop("b-01", registry_path=reg_path)
+    assert (mine / "Cookies").exists() and other.poll() is None and not (tmp_path / "asked-other").exists()
+    helper.kill()
+    helper.wait()
+    assert reg.cleanup(registry_path=reg_path) == ["b-01"] and not mine.exists()
