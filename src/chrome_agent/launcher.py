@@ -113,6 +113,28 @@ def _platform_candidates() -> list[str]:
 OFFSCREEN_ARGS = ("--disable-backgrounding-occluded-windows",)
 
 
+# An HTTP proxy carries no UDP, so WebRTC goes round it: straight from this
+# computer to whatever STUN or TURN server a page names, showing the page the
+# address the proxy was meant to hide. With this policy WebRTC may use the
+# proxy only. Chrome still opens localhost and link-local (169.254.x.x)
+# addresses without the proxy: those never leave the local network.
+PROXIED_ARGS = ("--webrtc-ip-handling-policy=disable_non_proxied_udp",)
+PROXY_SWITCHES = ("proxy-server", "proxy-pac-url", "proxy-auto-detect")
+
+
+def names_a_proxy(chrome_args: list[str] | None) -> bool:
+    """Whether Chrome would take a proxy from these arguments. Read as Chrome reads them: outer
+    whitespace trimmed, one dash or two, and nothing after a bare ``--`` is a switch."""
+    for arg in chrome_args or []:
+        arg = arg.strip()
+        if arg == "--":
+            return False
+        name = arg.partition("=")[0]
+        if name.startswith("-") and name.removeprefix("-").removeprefix("-") in PROXY_SWITCHES:
+            return True
+    return False
+
+
 def offscreen_display(display: str | None) -> bool:
     """Whether ``display`` is a virtual X server (an Xvfb), off the user's screen."""
     if not display or not sys.platform.startswith("linux"):
@@ -331,6 +353,12 @@ async def launch_browser(
             # desktop Chrome on Linux already behaves. Not recorded in the
             # launch record: a move to the desktop must not inherit it.
             insert_chrome_args(args, OFFSCREEN_ARGS)
+
+        if names_a_proxy(extra_args):
+            # Not recorded: a restore passes the proxy flag again, and so gets
+            # this again. A caller's own policy comes later in the arguments,
+            # and Chrome takes the last one.
+            insert_chrome_args(args, PROXIED_ARGS)
 
         # Sound (see audio.py): chosen per launch and not recorded in the launch
         # record, so a restore or move is silent unless it opts in again. Its
