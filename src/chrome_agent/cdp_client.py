@@ -135,6 +135,10 @@ class CDPClient:
 
                 if "id" in msg and msg["id"] in self._pending:
                     future = self._pending.pop(msg["id"])
+                    if future.done():
+                        # The caller stopped waiting (a timeout cancels the future). Setting a
+                        # result now would raise and end this loop, and the connection with it.
+                        continue
                     if "error" in msg:
                         err = msg["error"]
                         future.set_exception(

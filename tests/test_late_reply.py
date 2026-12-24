@@ -1,0 +1,43 @@
+"""A reply that comes after its caller stopped waiting must not end the connection."""
+
+import asyncio
+import json
+
+import pytest
+
+from chrome_agent.cdp_client import CDPClient
+
+
+class Socket:
+    """Answers nothing by itself; a test puts in the messages the browser sends."""
+
+    def __init__(self):
+        self.sent = []
+        self.incoming = asyncio.Queue()
+
+    async def send(self, raw):
+        self.sent.append(json.loads(raw))
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        return json.dumps(await self.incoming.get())
+
+
+@pytest.mark.parametrize("late", [{"result": {}}, {"error": {"code": -32000, "message": "gone"}}])
+def test_a_late_reply_leaves_the_connection_working(late):
+    async def run():
+        client = CDPClient("ws://unused")
+        client._ws, client._connected = Socket(), True
+        loop = asyncio.create_task(client._recv_loop())
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(client.send("DOM.getDocument"), 0.01)
+        await client._ws.incoming.put({"id": 1, **late})
+        second = asyncio.create_task(client.send("Page.enable"))
+        await asyncio.sleep(0.01)
+        await client._ws.incoming.put({"id": 2, "result": {"ok": True}})
+        assert await asyncio.wait_for(second, 1) == {"ok": True}
+        loop.cancel()
+
+    asyncio.run(run())
