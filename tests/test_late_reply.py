@@ -41,3 +41,25 @@ def test_a_late_reply_leaves_the_connection_working(late):
         loop.cancel()
 
     asyncio.run(run())
+
+
+def test_a_button_is_still_let_go_after_a_late_reply():
+    """The harm this did: the page kept a pressed button, because the release could not be sent."""
+
+    async def run():
+        client = CDPClient("ws://unused")
+        client._ws, client._connected = Socket(), True
+        loop = asyncio.create_task(client._recv_loop())
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(client.send("DOM.getDocument"), 0.01)
+        for number, kind in ((2, "mousePressed"), (3, "mouseReleased")):
+            await client._ws.incoming.put({"id": 1, "result": {}} if number == 2 else {"id": 99, "result": {}})
+            await asyncio.sleep(0.01)
+            action = asyncio.create_task(client.send("Input.dispatchMouseEvent", {"type": kind}))
+            await asyncio.sleep(0.01)
+            await client._ws.incoming.put({"id": number, "result": {}})
+            await asyncio.wait_for(action, 1)
+        assert [m["params"]["type"] for m in client._ws.sent if "params" in m] == ["mousePressed", "mouseReleased"]
+        loop.cancel()
+
+    asyncio.run(run())
