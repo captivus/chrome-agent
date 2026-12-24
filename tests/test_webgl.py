@@ -53,3 +53,5 @@ def test_a_saved_session_would_not_bring_it_back():
 
 def test_choices():
     assert WEBGL_ARGS["software"] == ("--enable-unsafe-swiftshader",)
+    # A second --enable-features would be dropped by Chrome when the caller gives one too.
+    assert not any("features" in arg for args in WEBGL_ARGS.values() for arg in args)

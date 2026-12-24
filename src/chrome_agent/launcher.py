@@ -130,7 +130,7 @@ PROXY_SWITCHES = ("proxy-server", "proxy-pac-url", "proxy-auto-detect")
 # with the graphics card through Vulkan and overrides Chrome's list of blocked drivers.
 WEBGL_ARGS = {
     "software": ("--enable-unsafe-swiftshader",),
-    "card": ("--ignore-gpu-blocklist", "--use-angle=vulkan", "--enable-features=Vulkan"),
+    "card": ("--ignore-gpu-blocklist", "--use-angle=vulkan"),
 }
 
 
