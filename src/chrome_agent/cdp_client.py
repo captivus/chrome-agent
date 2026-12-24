@@ -38,6 +38,7 @@ class CDPClient:
         self._next_id = 0
         self._pending: dict[int, asyncio.Future] = {}
         self._event_handlers: dict[str, list[tuple[Callable[[dict], None], str | None]]] = defaultdict(list)
+        self._failed_handlers: set[tuple[str, int]] = set()
         self._recv_task: asyncio.Task | None = None
         self._connected = False
 
@@ -95,6 +96,11 @@ class CDPClient:
 
         If session_id is provided, the callback fires only for events
         from that session. If None, fires for all sessions.
+
+        An error the callback raises is logged and goes no further: the
+        connection, the other callbacks and waiting commands are not
+        affected. A callback that must stop its program has to say so
+        itself, for example by setting an asyncio.Event.
         """
         self._event_handlers[event].append((callback, session_id))
 
@@ -153,7 +159,10 @@ class CDPClient:
                     event_session = msg.get("sessionId")
                     for callback, filter_session in self._event_handlers.get(event_name, []):
                         if filter_session is None or filter_session == event_session:
-                            callback(event_params)
+                            try:
+                                callback(event_params)
+                            except Exception:
+                                self._report_handler_error(event_name, callback)
 
         except websockets.exceptions.ConnectionClosed:
             logger.info("WebSocket connection closed")
@@ -166,6 +175,19 @@ class CDPClient:
             if not future.done():
                 future.set_exception(ConnectionError("WebSocket connection closed"))
         self._pending.clear()
+
+
+    def _report_handler_error(self, event_name: str, callback: Callable[[dict], None]) -> None:
+        """Log a callback's error with its traceback: in full the first time, then only at debug
+        level, because an event can come many times a second."""
+        first = (event_name, id(callback)) not in self._failed_handlers
+        self._failed_handlers.add((event_name, id(callback)))
+        logger.log(
+            logging.ERROR if first else logging.DEBUG,
+            "The handler for %s failed; the connection and other handlers go on",
+            event_name,
+            exc_info=True,
+        )
 
 
 def get_targets(port: int = 9222, *, host: str = "localhost") -> list[dict]:

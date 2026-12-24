@@ -77,7 +77,10 @@ async def run_session(
         """Create a callback that forwards CDP events to stdout."""
         def forward(params: dict) -> None:
             if event_name in subscribed_events:
-                _emit({"method": event_name, "params": params}, writer=output_stream)
+                try:
+                    _emit({"method": event_name, "params": params}, writer=output_stream)
+                except (OSError, ValueError):
+                    request_shutdown()  # whoever read this output has gone
                 # Note: can't await drain here (sync callback), but line-buffered output
                 # is sufficient for Monitor tool integration
         return forward
