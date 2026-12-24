@@ -26,7 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .state_dir import STATE_DIR
-from .utils import on_another_network, process_is_ours
+from .utils import on_another_network, process_is_ours, runs_beside_us
 
 logger = logging.getLogger(__name__)
 
@@ -459,6 +459,51 @@ def port_listener_profile(port: int) -> str | None:
     return None
 
 
+def _port_serves(port: int, user_data_dir: str) -> bool:
+    """Whether it is OUR browser that answers on ``port``, as far as can be told.
+
+    Two browsers may name one port, and only one serves it: the one that holds
+    the listening socket. Where the holder cannot be read, a second claimant
+    leaves it open, and then the port is not taken for ours. No evidence at all
+    (no ``/proc``) counts as ours.
+    """
+    holder = port_listener_profile(port)
+    if holder is not None:
+        return holder == user_data_dir
+    if port_listener_is_foreign(port):
+        return False
+    return _cdp_port_claimants(port=port) <= {user_data_dir}
+
+
+def _profile_in_use(user_data_dir: str) -> int | None:
+    """A process beside us that was started on this profile, or None (also without ``/proc``).
+
+    The recorded PID may be that of a wrapper that ended long ago. A command
+    that only mentions the profile somewhere in its text (a shell, a search)
+    is not counted: the flag must be an argument of its own, or stand in the
+    single string that Chrome makes of its command line.
+    """
+    if not user_data_dir:
+        return None
+    flag = f"--user-data-dir={user_data_dir}"
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return None
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        try:
+            with open(f"/proc/{entry}/cmdline", "rb") as f:
+                args = f.read().rstrip(b"\0").decode(errors="replace").split("\0")
+        except OSError:
+            continue
+        named = flag in args if len(args) > 1 else f" {flag} " in f"{args[0]} "
+        if named and runs_beside_us(entry):
+            return int(entry)
+    return None
+
+
 def _instance_is_alive(
     pid: int,
     port: int,
@@ -478,7 +523,8 @@ def _instance_is_alive(
        PID-namespaced sandbox (e.g. an agent CLI's bwrap) aliases to an
        unrelated host process -- often a root kernel thread -- that a bare
        existence check misreads as our live browser forever.
-    2. **Port dead** -- nothing listening means nothing drivable: dead.
+    2. **Port dead** -- nothing listening means nothing drivable: dead, unless
+       a process still runs on the profile, which must then not be deleted.
     3. **Port attribution** -- a bare listener is not proof: the recorded
        port can since have been claimed by a *different* instance's browser
        (observed in practice) or an unrelated service. Attribute the
@@ -493,7 +539,7 @@ def _instance_is_alive(
         return True
     listening = _port_is_listening(port) if probe_port else bool(_listening_inodes(port))
     if not listening:
-        return False
+        return _profile_in_use(user_data_dir) is not None
     claimants = _cdp_port_claimants(port=port)
     if not claimants:
         return True
@@ -796,6 +842,7 @@ def registration_status(
 # after SIGTERM (which Chrome also answers by closing in order).
 _CLOSE_SECONDS = 10.0
 _TERM_SECONDS = 5.0
+_ANSWER_SECONDS = 5.0  # for its answer to Browser.close
 
 
 class StillRunningError(RuntimeError):
@@ -817,30 +864,43 @@ def _has_ended(pid: int) -> bool:
         return False
 
 
-def _gone_within(pid: int, pid_start: str | None, seconds: float) -> bool:
-    """Whether OUR process is gone, looking for up to ``seconds``.
+def _running_pid(pid: int, pid_start: str | None, user_data_dir: str) -> int | None:
+    """The process our browser still runs as: the recorded one, or another on its profile. None when it is gone.
 
-    A recorded PID that was never ours (a foreign alias) counts as gone at once,
-    and so does one that has ended but was not collected by its parent yet.
+    A recorded PID that was never ours (a foreign alias) does not count, nor
+    does one that has ended but was not collected by its parent yet.
     """
+    if process_is_ours(pid=pid, expected_start=pid_start) and not _has_ended(pid):
+        return pid
+    return _profile_in_use(user_data_dir)
+
+
+def _gone_within(pid: int, pid_start: str | None, user_data_dir: str, seconds: float) -> bool:
+    """Whether our browser is gone, looking for up to ``seconds``."""
     import time
 
     deadline = time.monotonic() + seconds
-    while process_is_ours(pid=pid, expected_start=pid_start) and not _has_ended(pid):
+    while _running_pid(pid, pid_start, user_data_dir) is not None:
         if time.monotonic() >= deadline:
             return False
         time.sleep(0.1)
     return True
 
 
-def _terminate(pid: int, pid_start: str | None) -> bool:
-    """SIGTERM our process, verified right before; whether it is gone afterwards."""
-    if process_is_ours(pid=pid, expected_start=pid_start):
+def _terminate(info: InstanceInfo, seconds: float) -> None:
+    """SIGTERM the recorded process, verified right before, and wait until the browser is gone.
+
+    Only the recorded process is ever signalled. Raises StillRunningError if
+    the browser, or another process on its profile, still runs afterwards.
+    """
+    if process_is_ours(pid=info.pid, expected_start=info.pid_start):
         try:
-            os.kill(pid, 15)
+            os.kill(info.pid, 15)
         except ProcessLookupError:
             pass
-    return _gone_within(pid, pid_start, _TERM_SECONDS)
+    if not _gone_within(info.pid, info.pid_start, info.user_data_dir, seconds):
+        raise StillRunningError(
+            info.name, _running_pid(info.pid, info.pid_start, info.user_data_dir) or info.pid)
 
 
 def stop(
@@ -868,7 +928,7 @@ def stop(
 
     if not info.alive:
         # Already dead -- just clean up the registry entry
-        _forget(instance_name, path)
+        _forget(info, path)
         logger.info("Instance %s was already dead, cleaned up", instance_name)
         return f"{instance_name} was already dead, cleaned up"
 
@@ -897,72 +957,73 @@ def stop(
     # instance's browser, and a live-but-CDP-less browser that lost the bind
     # race for its port (two launches given the same --remote-debugging-port).
     # In both, Browser.close at the port would kill the WRONG browser.
-    claimants = _cdp_port_claimants(port=info.port)
-    port_is_ours = (not claimants) or (info.user_data_dir in claimants)
-    if not port_is_ours:
+    if not _port_serves(info.port, info.user_data_dir):
         if process_is_ours(pid=info.pid, expected_start=info.pid_start):
             # Our browser process is alive but does not own its recorded port:
             # terminate it directly by (verified) PID instead of via CDP.
-            if not _terminate(info.pid, info.pid_start):
-                raise StillRunningError(instance_name, info.pid)
+            _terminate(info, _TERM_SECONDS)
             outcome = (
                 f"Stopped {instance_name} (terminated by PID; port {info.port} "
                 f"was serving a different browser)"
             )
         else:
+            in_use = _profile_in_use(info.user_data_dir)
+            if in_use is not None:  # started through a wrapper: which process to end is not known for certain
+                raise StillRunningError(instance_name, in_use)
             outcome = (
                 f"{instance_name} was stale (port {info.port} serves a different "
                 f"browser), cleaned up without touching it"
             )
-        _forget(instance_name, path)
+        _forget(info, path)
         logger.info("%s", outcome)
         return outcome
 
     # Close the entire browser via Browser.close
     async def _close_browser():
         from .cdp_client import CDPClient, get_ws_url
-        try:
-            browser_ws = get_ws_url(port=info.port, target_type="browser")
-            async with CDPClient(ws_url=browser_ws) as cdp:
-                await cdp.send(method="Browser.close")
-        except Exception as exc:
-            logger.warning("Browser.close failed for %s: %s", instance_name, exc)
-            # Verify the target immediately before the destructive fallback:
-            # only SIGTERM a PID that is verifiably OUR browser process. A
-            # stale or namespace-local PID may alias to an unrelated process
-            # (even a root kernel thread) that must never be signalled.
-            if process_is_ours(pid=info.pid, expected_start=info.pid_start):
-                try:
-                    os.kill(info.pid, 15)  # SIGTERM fallback
-                except ProcessLookupError:
-                    pass
-            else:
-                logger.warning(
-                    "Skipping SIGTERM fallback for %s: pid %d is not our browser",
-                    instance_name, info.pid,
-                )
+        browser_ws = get_ws_url(port=info.port, target_type="browser")
+        async with CDPClient(ws_url=browser_ws) as cdp:
+            await cdp.send(method="Browser.close")
 
-    asyncio.run(_close_browser())
+    async def _ask_to_close():
+        await asyncio.wait_for(_close_browser(), _ANSWER_SECONDS)
 
     # Only a browser that is gone loses its profile. One that does not close when
     # asked is terminated in order, and if it still runs, everything stays.
-    if not _gone_within(info.pid, info.pid_start, _CLOSE_SECONDS) and not _terminate(info.pid, info.pid_start):
-        raise StillRunningError(instance_name, info.pid)
+    closed, patience = False, _TERM_SECONDS
+    try:
+        asyncio.run(_ask_to_close())
+        closed = _gone_within(info.pid, info.pid_start, info.user_data_dir, _CLOSE_SECONDS)
+    except Exception as exc:
+        logger.warning("Browser.close failed for %s: %s", instance_name, exc or type(exc).__name__)
+        patience = _CLOSE_SECONDS  # it may be closing already: some end before they answer
+    if not closed:
+        _terminate(info, patience)
 
     # Clean up registry entry and session directory
-    _forget(instance_name, path)
+    _forget(info, path)
 
     logger.info("Stopped instance %s", instance_name)
     return f"Stopped {instance_name}"
 
 
-def _forget(instance_name: str, path: str) -> None:
-    """Drop an entry (under the lock) and delete its session directory."""
+def _same_browser(entry: dict | None, known: dict) -> bool:
+    """Whether a registry entry is still that of the browser we knew. Names are reused, also while we wait."""
+    return entry is not None and all(entry.get(k) == known.get(k) for k in ("pid", "pid_start", "user_data_dir"))
+
+
+def _forget(info: InstanceInfo, path: str) -> None:
+    """Drop this browser's entry (under the lock) and delete its session directory.
+
+    When the name is gone or belongs to a newer browser, nothing is touched:
+    whoever freed the name has removed the profile.
+    """
     with _editing_registry(path) as registry:
-        entry = registry.pop(instance_name, None)
-    session_dir = (entry or {}).get("user_data_dir")
-    if session_dir and os.path.exists(session_dir):
-        shutil.rmtree(session_dir, ignore_errors=True)
+        if not _same_browser(registry.get(info.name), vars(info)):
+            return
+        del registry[info.name]
+    if info.user_data_dir and os.path.exists(info.user_data_dir):
+        shutil.rmtree(info.user_data_dir, ignore_errors=True)
 
 
 def _remove_session_dir(session_dir: str) -> None:
@@ -1001,14 +1062,17 @@ def deregister(
     """
     path = _resolve_path(registry_path)
     known = _load_registry(path).get(instance_name)
-    if known and not _gone_within(known.get("pid") or 0, known.get("pid_start"), _CLOSE_SECONDS):
+    if known is None:
+        return False
+    if not _gone_within(known.get("pid") or 0, known.get("pid_start"), known.get("user_data_dir", ""), _CLOSE_SECONDS):
         logger.warning("%s closed its port but still runs; its profile is kept", instance_name)
         return False
     with _registry_lock(path):
         registry = _load_registry(path)
-        entry = registry.pop(instance_name, None)
-        if entry is None:
+        entry = registry.get(instance_name)
+        if not _same_browser(entry, known):
             return False
+        del registry[instance_name]
         _save_registry(registry, path)
     session_dir = entry.get("user_data_dir")
     if session_dir:

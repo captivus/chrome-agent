@@ -17,6 +17,7 @@ import os
 import socket
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -557,3 +558,148 @@ def test_the_supervisor_leaves_a_browser_that_closed_its_port_but_still_runs(stu
     proc.wait()
     assert reg.deregister("stuck-01", registry_path=reg_path) is True
     assert not profile.exists()
+
+
+# --- a browser that is not the recorded process, a contested port, a name used again ---
+
+_SERVES = """
+import asyncio, json, os, sys, websockets
+port, mark, answer = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+def version(connection, request):
+    if request.path == "/json/version":
+        return connection.respond(200, json.dumps({"webSocketDebuggerUrl": f"ws://127.0.0.1:{port}/cdp"}))
+async def cdp(ws):
+    async for raw in ws:
+        open(mark, "w").write(json.loads(raw)["method"])
+        if answer == "yes":
+            await ws.send(json.dumps({"id": json.loads(raw)["id"], "result": {}}))
+async def main():
+    async with websockets.serve(cdp, "127.0.0.1", port, process_request=version):
+        print("up", flush=True)
+        await asyncio.Future()
+asyncio.run(main())
+"""
+
+
+@pytest.fixture
+def stand_in(tmp_path):
+    """Start stand-ins for browsers that name a port and a profile; ``answer`` makes one serve the port, and note what it is asked."""
+    started = []
+
+    def start(port, profile, answer=None):
+        profile.mkdir(exist_ok=True)
+        (profile / "Cookies").write_text("signed in")
+        code = ["-c", _SERVES, str(port), str(tmp_path / f"asked-{profile.name}"), answer] if answer else [
+            "-c", "import time; print('up', flush=True); time.sleep(60)"]
+        proc = subprocess.Popen(
+            [sys.executable, *code, f"--remote-debugging-port={port}", f"--user-data-dir={profile}"], stdout=subprocess.PIPE)
+        started.append(proc)
+        proc.stdout.readline()
+        return proc
+
+    yield start
+    for proc in started:
+        proc.kill()
+        proc.wait()
+
+
+@pytest.fixture
+def quick(monkeypatch):
+    for name in ("_CLOSE_SECONDS", "_TERM_SECONDS", "_ANSWER_SECONDS"):
+        monkeypatch.setattr(reg, name, 0.4)
+
+
+needs_proc = pytest.mark.skipif(not os.path.isdir("/proc"), reason="requires /proc for attribution")
+
+
+@needs_proc
+def test_a_browser_started_through_a_wrapper_keeps_its_profile_until_it_is_gone(tmp_path, stand_in, quick):
+    port, mine, reg_path = _free_port(), tmp_path / "mine", str(tmp_path / "registry.json")
+    browser = stand_in(port, mine, "yes")
+    _write_entry(reg_path, "b-01", pid=_dead_pid(), port=port, user_data_dir=str(mine))
+    with pytest.raises(reg.StillRunningError, match=str(browser.pid)):
+        stop("b-01", registry_path=reg_path)
+    assert (tmp_path / "asked-mine").read_text() == "Browser.close"
+    assert browser.poll() is None and (mine / "Cookies").exists()
+    browser.kill()
+    browser.wait()
+    stop("b-01", registry_path=reg_path)
+    assert not mine.exists()
+
+
+@needs_proc
+def test_a_browser_that_closed_its_port_but_still_runs_is_not_cleaned_up(tmp_path, stand_in, quick):
+    port, mine, reg_path = _free_port(), tmp_path / "mine", str(tmp_path / "registry.json")
+    stand_in(port, mine)
+    _write_entry(reg_path, "b-01", pid=_dead_pid(), port=port, user_data_dir=str(mine))
+    assert reg.cleanup(registry_path=reg_path) == []
+    assert reg.deregister("b-01", registry_path=reg_path) is False
+    assert (mine / "Cookies").exists()
+
+
+@needs_proc
+def test_a_command_that_only_mentions_a_profile_does_not_use_it(tmp_path):
+    shell = subprocess.Popen(["bash", "-c", f"sleep 60; : --user-data-dir={tmp_path} "])
+    try:
+        assert reg._profile_in_use(str(tmp_path)) is None
+    finally:
+        shell.kill()
+        shell.wait()
+
+
+@needs_proc
+def test_stop_asks_only_the_browser_that_holds_the_port(tmp_path, stand_in, quick):
+    port, reg_path = _free_port(), str(tmp_path / "registry.json")
+    other = stand_in(port, tmp_path / "other", "yes")
+    mine = stand_in(port, tmp_path / "mine")
+    _write_entry(reg_path, "b-01", pid=mine.pid, port=port, user_data_dir=str(tmp_path / "mine"))
+    assert "terminated by PID" in stop("b-01", registry_path=reg_path)
+    assert mine.wait(timeout=5) is not None
+    assert other.poll() is None and not (tmp_path / "asked-other").exists()
+
+
+@needs_proc
+def test_save_refuses_a_browser_whose_port_another_one_holds(tmp_path, stand_in, monkeypatch):
+    from chrome_agent import snapshot
+
+    port, reg_path = _free_port(), str(tmp_path / "registry.json")
+    other = stand_in(port, tmp_path / "other", "yes")
+    mine = stand_in(port, tmp_path / "mine")
+    _write_entry(reg_path, "b-01", pid=mine.pid, port=port, user_data_dir=str(tmp_path / "mine"))
+    monkeypatch.setattr(reg, "REGISTRY_PATH", reg_path)
+    with pytest.raises(snapshot.SnapshotError, match="another browser"):
+        snapshot.plan_save("b-01")
+    assert snapshot._chrome_main_pid(port, str(tmp_path / "mine")) == mine.pid
+    plan = snapshot.SavePlan("b-01", {}, port, mine.pid, str(tmp_path / "mine"), str(tmp_path / "mine"), None, {})
+    with pytest.raises(snapshot.SnapshotError, match="not stopped"):
+        snapshot._stop_for_save(plan)
+    assert mine.poll() is None and other.poll() is None and not (tmp_path / "asked-other").exists()
+
+
+@pytest.mark.parametrize("way", ["stop", "deregister"])
+def test_a_name_used_again_while_waiting_keeps_the_newer_browsers_profile(tmp_path, monkeypatch, way):
+    reg_path, old, new = str(tmp_path / "registry.json"), tmp_path / "old", tmp_path / "new"
+    old.mkdir()
+    new.mkdir()
+    _write_entry(reg_path, "b-01", pid=_dead_pid(), port=_free_port(), user_data_dir=str(old))
+
+    def meanwhile(*args):  # another command frees the name, and a new browser takes it
+        _write_entry(reg_path, "b-01", pid=os.getpid(), port=1, user_data_dir=str(new))
+        return True
+
+    monkeypatch.setattr(reg, "_gone_within", meanwhile)
+    if way == "stop":
+        monkeypatch.setattr(reg, "_instance_is_alive", lambda *a, **k: True)
+        monkeypatch.setattr(reg, "process_is_ours", lambda **k: False)
+    getattr(reg, way)("b-01", registry_path=reg_path)
+    assert new.exists() and reg._load_registry(reg_path)["b-01"]["user_data_dir"] == str(new)
+
+
+@needs_proc
+def test_a_browser_that_never_answers_does_not_hold_up_stop(tmp_path, stand_in, quick):
+    port, mine, reg_path = _free_port(), tmp_path / "mine", str(tmp_path / "registry.json")
+    browser = stand_in(port, mine, "no")
+    _write_entry(reg_path, "b-01", pid=browser.pid, port=port, user_data_dir=str(mine))
+    began = time.monotonic()
+    assert "Stopped" in stop("b-01", registry_path=reg_path)
+    assert time.monotonic() - began < 15 and browser.wait(timeout=5) is not None
