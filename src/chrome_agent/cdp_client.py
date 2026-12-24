@@ -14,8 +14,9 @@ from collections import defaultdict
 from typing import Callable
 
 import websockets
+import websockets.exceptions
 
-from .errors import CDPError
+from .errors import CDPError, EndConnection
 
 logger = logging.getLogger(__name__)
 
@@ -99,8 +100,8 @@ class CDPClient:
 
         An error the callback raises is logged and goes no further: the
         connection, the other callbacks and waiting commands are not
-        affected. A callback that must stop its program has to say so
-        itself, for example by setting an asyncio.Event.
+        affected. A callback that means to end the connection raises
+        EndConnection.
         """
         self._event_handlers[event].append((callback, session_id))
 
@@ -113,6 +114,7 @@ class CDPClient:
             (cb, sid) for (cb, sid) in self._event_handlers[event]
             if cb is not callback
         ]
+        self._failed_handlers.discard((event, id(callback)))
 
     async def close(self) -> None:
         """Close the WebSocket connection and clean up."""
@@ -161,11 +163,15 @@ class CDPClient:
                         if filter_session is None or filter_session == event_session:
                             try:
                                 callback(event_params)
+                            except EndConnection:
+                                raise
                             except Exception:
                                 self._report_handler_error(event_name, callback)
 
         except websockets.exceptions.ConnectionClosed:
             logger.info("WebSocket connection closed")
+        except EndConnection as exc:
+            logger.info("A handler ended the connection: %s", exc)
         except Exception as exc:
             logger.error("Unexpected error in receive loop: %s", exc)
 

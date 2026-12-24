@@ -15,7 +15,7 @@ import sys
 import warnings
 
 from .cdp_client import CDPClient, get_ws_url
-from .errors import CDPError, NoPageError
+from .errors import CDPError, NoPageError, EndConnection
 from .instance_status import TARGET_ID_LENGTH
 from .registry import (
     InstanceInfo,
@@ -333,17 +333,15 @@ async def run_attach(
         subscribed_events: set[str] = set()
         event_handlers: dict[str, object] = {}
 
-        shutdown_event = asyncio.Event()
-
         def _make_handler(event_name: str):
             """Create a handler that emits JSON to stdout."""
             def handler(params):
                 line = json.dumps({"method": event_name, "params": params})
                 try:
                     print(line, flush=True)
-                except (OSError, ValueError):
+                except (OSError, ValueError) as exc:
                     # Whoever read this output has gone (`attach ... | head`): so do we.
-                    shutdown_event.set()
+                    raise EndConnection(f"output closed: {exc}") from exc
             return handler
 
         async def _subscribe(event_name: str) -> None:
@@ -392,6 +390,7 @@ async def run_attach(
         # SIGINT gets the same treatment: its default (KeyboardInterrupt)
         # terminates but skips the clean detach and can spray a traceback
         # into a redirected event stream.
+        shutdown_event = asyncio.Event()
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGTERM, signal.SIGINT):
             try:

@@ -56,3 +56,8 @@ class ElementNotFoundError(ChromeAgentError):
     def __init__(self, *, selector: str):
         super().__init__(f"No element found for selector: {selector}")
         self.selector = selector
+
+
+class EndConnection(Exception):
+    """Raised by an event handler to end its CDPClient's connection on purpose: waiting commands
+    then fail with ConnectionError. For a program whose output nobody reads any more."""
