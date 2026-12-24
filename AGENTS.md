@@ -286,6 +286,7 @@ chrome-agent launch --audio speakers      # let the user hear it (silent by defa
 chrome-agent launch --headless            # no window (no border, no desktop pinning); UA says "HeadlessChrome" -- see Gotchas
 chrome-agent launch --fingerprint p.json  # spoof UA/viewport/lang/TZ via launch flags (also suppresses the marker)
 chrome-agent launch -- --some-chrome-flag # everything after -- passes through to Chrome
+chrome-agent launch -- --proxy-server=http://HOST:PORT  # WebRTC is then kept to the proxy too: it would otherwise show pages this computer's own address
 chrome-agent status                       # all instances: display, owner, and tabs from verified browsers you own
 chrome-agent stop mysite-01 [--target-index 2 | --target-id 65602889 | --url foo]  # whole browser, or one tab
 chrome-agent stop 'mysite-*'              # every instance matching the glob (quote it)
