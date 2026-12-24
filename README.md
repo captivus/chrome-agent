@@ -459,6 +459,18 @@ chrome-agent launch --no-window-border  # no marker
 
 The marker is suppressed automatically when running `--headless` (no visible window), with `--quiet-page` (see Quiet-Page Mode), or with `--fingerprint` (the in-page marker is page-observable, and stealth is the point on the sites where fingerprinting is used).
 
+## WebGL
+
+On a virtual display, Chrome gives pages no WebGL (3D graphics). Pages that draw with it stay empty, and some sites refuse such a browser. Turn it on for one launch:
+
+```bash
+chrome-agent launch --webgl software
+```
+
+It is off by default. [Chromium's own page](https://chromium.googlesource.com/chromium/src/+/main/docs/gpu/swiftshader.md) says of this software drawing: "SwiftShader is a high security risk due to JIT-ed code running in Chromium's GPU process", and that turning it on "is not intended for running untrusted content". So use it only for a site that needs it, in a throwaway browser with no signed-in session. chrome-agent does not remember it: a saved session comes back without WebGL.
+
+`--webgl card` draws with the graphics card instead. It is not recommended: it overrides Chrome's list of graphics drivers it does not trust.
+
 ## Browser Fingerprinting
 
 For sites that detect automated browsers, launch with a fingerprint profile:

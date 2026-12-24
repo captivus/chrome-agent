@@ -114,6 +114,7 @@ _chrome-agent() {
         '--fingerprint[Spoof UA, viewport, language and timezone from a profile]:profile:_files -g "*.json"' \
         '--no-window-border[Suppress the agent window marker]' \
         '--quiet-page[Leave pages untouched; refuse page script]' \
+        '--webgl[Give pages WebGL; a security risk, for a site that needs it only]:webgl:(software card)' \
         '--workspace[Open on this workspace of your desktop, unfocused (with --display desktop)]:workspace:(spare 0 1 2 3 4 5)' \
         '*:chrome flag (after --):' && ret=0
       ;;
