@@ -1,0 +1,213 @@
+# Installs the published chrome-agent on a clean Mac and a clean Windows machine the way a new user does,
+# opens a browser with it, and sends it a few commands. Every step runs even when an earlier one failed.
+name: Setup from PyPI
+on:
+  push:
+    branches: [setup-checklist-test]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        # a new login shell for each step, as a new Terminal window gives
+        shell: zsh -l {0}
+    steps:
+      - name: The machine
+        run: |
+          mkdir -p ~/out; sw_vers; uname -m; echo $SHELL
+          "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version
+          which uv python3 || true
+      - name: 3 install uv
+        if: always()
+        run: curl -LsSf https://astral.sh/uv/install.sh | sh
+      - name: 3 check uv in a new terminal
+        if: always()
+        run: which uv; uv --version
+      - name: 4 folder and JupyterLab
+        if: always()
+        timeout-minutes: 6
+        run: |
+          cd ~
+          uv init web-agents --bare --python 3.12
+          cd web-agents
+          uv add jupyterlab websockets
+          nohup uv run jupyter lab > ~/out/jupyter.log 2>&1 &
+          for i in {1..45}; do curl -s http://localhost:8888/api && break; sleep 1; done; echo
+          cat > cell.py <<'PY'
+          import nbformat, nbclient
+          nb = nbformat.v4.new_notebook(cells=[nbformat.v4.new_code_cell('import websockets; print("ready")')])
+          nbclient.NotebookClient(nb).execute()
+          print("cell output:", nb.cells[0].outputs)
+          PY
+          uv run python cell.py
+          screencapture -x ~/out/4-jupyter.png || true
+          tail -5 ~/out/jupyter.log
+      - name: 5 install chrome-agent
+        if: always()
+        run: uv tool install chrome-agent
+      - name: 5 check chrome-agent in a new terminal
+        if: always()
+        run: which chrome-agent; chrome-agent --version
+      - name: 6 launch
+        if: always()
+        timeout-minutes: 3
+        run: |
+          cd ~/web-agents
+          chrome-agent launch --port 9222 -- "https://agentsfortheweb.com"
+      - name: 6 curl
+        if: always()
+        run: |
+          curl http://localhost:9222/json/version; sleep 5
+          screencapture -x ~/out/6-launch.png || true
+      - name: 6 status
+        if: always()
+        timeout-minutes: 2
+        run: chrome-agent status web-agents-01
+      - name: 8 the commands an agent would use
+        if: always()
+        timeout-minutes: 3
+        run: |
+          chrome-agent guide | head -3
+          chrome-agent web-agents-01 Page.navigate '{"url":"https://agentsfortheweb.com"}'; sleep 5
+          chrome-agent web-agents-01 Runtime.evaluate '{"expression":"(document.body.innerText.match(/starting [A-Z][a-z]+, January [0-9]+/)||[\"none\"])[0]","returnByValue":true}'
+      - name: Launch again while it is open (expected to be refused)
+        if: always()
+        timeout-minutes: 3
+        run: cd ~/web-agents; chrome-agent launch --port 9222 -- "https://agentsfortheweb.com" || echo "refused, exit $?"
+      - name: Stop
+        if: always()
+        timeout-minutes: 2
+        run: chrome-agent stop web-agents-01; sleep 2; curl -s -m 3 http://localhost:9222/json/version || echo "port closed"
+      - name: Keep the output
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with: {name: mac, path: ~/out}
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        # Windows PowerShell 5.1, what "PowerShell" in the Start menu opens
+        shell: powershell
+    env:
+      # a new PowerShell window reads PATH from the registry; a workflow step does not, so each step does it itself
+      NEWTERM: $env:Path = [Environment]::GetEnvironmentVariable('Path','User') + ';' + [Environment]::GetEnvironmentVariable('Path','Machine')
+    steps:
+      - name: The machine
+        run: |
+          New-Item -ItemType Directory -Force $HOME\out | Out-Null
+          [Environment]::OSVersion.VersionString; $PSVersionTable.PSVersion.ToString()
+          Get-ExecutionPolicy -List
+          (Get-Item "C:\Program Files\Google\Chrome\Application\chrome.exe").VersionInfo.ProductVersion
+          Get-Command uv, python -ErrorAction SilentlyContinue | Format-Table Name, Source
+          @'
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+          $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $i.Save($args[0])
+          '@ | Set-Content $HOME\shot.ps1
+      - name: 3 install uv
+        if: always()
+        run: powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+      - name: 3 check uv in a new terminal
+        if: always()
+        run: |
+          iex $env:NEWTERM
+          (Get-Command uv).Source; uv --version
+      - name: 4 folder and JupyterLab
+        if: always()
+        timeout-minutes: 6
+        run: |
+          iex $env:NEWTERM
+          $ErrorActionPreference = 'Continue'
+          cd $HOME
+          uv init web-agents --bare --python 3.12
+          cd web-agents
+          uv add jupyterlab websockets
+          Start-Process uv -ArgumentList 'run','jupyter','lab' -RedirectStandardError $HOME\out\jupyter.log -RedirectStandardOutput $HOME\out\jupyter-out.log
+          foreach ($n in 1..60) { curl.exe -s http://localhost:8888/api; if ($LASTEXITCODE -eq 0) { break }; Start-Sleep 1 }
+          @'
+          import nbformat, nbclient
+          nb = nbformat.v4.new_notebook(cells=[nbformat.v4.new_code_cell('import websockets; print("ready")')])
+          nbclient.NotebookClient(nb).execute()
+          print("cell output:", nb.cells[0].outputs)
+          '@ | Set-Content cell.py
+          uv run python cell.py
+          & $HOME\shot.ps1 $HOME\out\4-jupyter.png
+          Get-Content $HOME\out\jupyter.log -Tail 5
+      - name: 5 install chrome-agent
+        if: always()
+        run: |
+          iex $env:NEWTERM
+          $ErrorActionPreference = 'Continue'
+          uv tool install chrome-agent
+      - name: 5 check chrome-agent in a new terminal
+        if: always()
+        run: |
+          iex $env:NEWTERM
+          (Get-Command chrome-agent).Source; chrome-agent --version
+      - name: 6 launch
+        if: always()
+        timeout-minutes: 3
+        run: |
+          iex $env:NEWTERM
+          $ErrorActionPreference = 'Continue'
+          cd $HOME\web-agents
+          chrome-agent launch --port 9222 -- "https://agentsfortheweb.com"
+      - name: 6 curl
+        if: always()
+        run: |
+          $ErrorActionPreference = 'Continue'
+          curl.exe http://localhost:9222/json/version; Start-Sleep 5
+          & $HOME\shot.ps1 $HOME\out\6-launch.png
+      - name: 6 status
+        if: always()
+        timeout-minutes: 2
+        run: |
+          iex $env:NEWTERM
+          $ErrorActionPreference = 'Continue'
+          chrome-agent status web-agents-01
+      - name: 8 the commands an agent would use, from PowerShell
+        if: always()
+        timeout-minutes: 3
+        run: |
+          iex $env:NEWTERM
+          $ErrorActionPreference = 'Continue'
+          chrome-agent guide | Select-Object -First 3
+          chrome-agent web-agents-01 Page.navigate '{"url":"https://agentsfortheweb.com"}'; Start-Sleep 5
+          chrome-agent web-agents-01 Runtime.evaluate '{"expression":"document.title","returnByValue":true}'
+      - name: 8 the same from Git Bash
+        if: always()
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          chrome-agent web-agents-01 Page.navigate '{"url":"https://agentsfortheweb.com"}'; sleep 5
+          chrome-agent web-agents-01 Runtime.evaluate '{"expression":"(document.body.innerText.match(/starting [A-Z][a-z]+, January [0-9]+/)||[\"none\"])[0]","returnByValue":true}'
+      - name: Launch again while it is open (expected to be refused)
+        if: always()
+        timeout-minutes: 3
+        run: |
+          iex $env:NEWTERM
+          $ErrorActionPreference = 'Continue'
+          cd $HOME\web-agents
+          chrome-agent launch --port 9222 -- "https://agentsfortheweb.com"
+          "exit $LASTEXITCODE"; exit 0
+      - name: Stop
+        if: always()
+        timeout-minutes: 2
+        run: |
+          iex $env:NEWTERM
+          $ErrorActionPreference = 'Continue'
+          chrome-agent stop web-agents-01; Start-Sleep 2
+          curl.exe -s -m 3 http://localhost:9222/json/version; "curl exit $LASTEXITCODE (7 = port closed)"; exit 0
+      - name: Keep the output
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with: {name: windows, path: ~/out}
