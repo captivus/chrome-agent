@@ -3,7 +3,7 @@
 name: Mac and Windows
 on:
   push:
-    branches: [main, mac-and-windows]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 permissions:
