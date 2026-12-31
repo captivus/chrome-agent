@@ -1,9 +1,8 @@
 # Installs the published chrome-agent on a clean Mac and a clean Windows machine the way a new user does,
 # opens a browser with it, and sends it a few commands. Every step runs even when an earlier one failed.
+# Started by hand. It reports: the run ends green, and its summary says whether each computer passed.
 name: Setup from PyPI
 on:
-  push:
-    branches: [setup-checklist-test]
   workflow_dispatch:
 permissions:
   contents: read
@@ -11,6 +10,7 @@ jobs:
   mac:
     runs-on: macos-latest
     timeout-minutes: 25
+    continue-on-error: true
     defaults:
       run:
         # a new login shell for each step, as a new Terminal window gives
@@ -89,6 +89,10 @@ jobs:
         if: always()
         timeout-minutes: 2
         run: chrome-agent stop web-agents-01; sleep 2; curl -s -m 3 http://localhost:9222/json/version || echo "port closed"
+      - name: Result
+        if: always()
+        shell: bash
+        run: echo "${{ runner.os }}, $("$HOME/.local/bin/chrome-agent" --version): ${{ job.status }}" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Keep the output
         if: always()
         uses: actions/upload-artifact@v7.0.2
@@ -97,6 +101,7 @@ jobs:
   windows:
     runs-on: windows-latest
     timeout-minutes: 25
+    continue-on-error: true
     defaults:
       run:
         # Windows PowerShell 5.1, what "PowerShell" in the Start menu opens
@@ -201,7 +206,7 @@ jobs:
           chrome-agent guide | Select-Object -First 3
           chrome-agent web-agents-01 Page.navigate '{"url":"https://agentsfortheweb.com"}'; Start-Sleep 5
           chrome-agent web-agents-01 Runtime.evaluate '{"expression":"document.title","returnByValue":true}'
-          chrome-agent web-agents-01 Runtime.evaluate '{\"expression\":\"(document.body.innerText.match(/starting [A-Z][a-z]+, January [0-9]+/)||[0])[0]\",\"returnByValue\":true}'
+          chrome-agent web-agents-01 Runtime.evaluate '{"expression":"(document.body.innerText.match(/starting [A-Z][a-z]+, January [0-9]+/)||[0])[0]","returnByValue":true}'
       - name: 8 the same from Git Bash
         if: always()
         timeout-minutes: 3
@@ -227,6 +232,10 @@ jobs:
           $ErrorActionPreference = 'Continue'
           chrome-agent stop web-agents-01; Start-Sleep 2
           curl.exe -s -m 3 http://localhost:9222/json/version; "curl exit $LASTEXITCODE (7 = port closed)"; exit 0
+      - name: Result
+        if: always()
+        shell: bash
+        run: echo "${{ runner.os }}, $("$HOME/.local/bin/chrome-agent" --version): ${{ job.status }}" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Keep the output
         if: always()
         uses: actions/upload-artifact@v7.0.2
