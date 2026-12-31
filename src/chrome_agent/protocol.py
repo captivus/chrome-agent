@@ -11,7 +11,8 @@ Synchronous. Uses stdlib only (urllib + json).
 
 import json
 import logging
-import urllib.request
+
+from .local import LOCAL_HOST, open_url
 
 logger = logging.getLogger(__name__)
 
@@ -62,8 +63,7 @@ def fetch_protocol_schema(port: int = 9222) -> dict:
     Raises ConnectionError if no browser is running on the port.
     """
     try:
-        req = urllib.request.Request(f"http://localhost:{port}/json/protocol")
-        with urllib.request.urlopen(req, timeout=5) as resp:
+        with open_url(f"http://{LOCAL_HOST}:{port}/json/protocol", timeout=5) as resp:
             return json.loads(resp.read())
     except Exception as exc:
         raise ConnectionError(

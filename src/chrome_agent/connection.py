@@ -7,8 +7,9 @@ connections now go through CDPClient (websockets-based).
 
 import json
 import socket
-import urllib.request
 from dataclasses import dataclass
+
+from .local import LOCAL_HOST, open_url
 
 
 @dataclass
@@ -31,7 +32,7 @@ def check_cdp_port(*, port: int = 9222) -> PortStatus:
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.settimeout(1)
     try:
-        result = sock.connect_ex(("localhost", port))
+        result = sock.connect_ex((LOCAL_HOST, port))
         if result != 0:
             return PortStatus(listening=False)
     finally:
@@ -40,8 +41,7 @@ def check_cdp_port(*, port: int = 9222) -> PortStatus:
     # Port is open -- try to get browser version
     browser_version = None
     try:
-        req = urllib.request.Request(f"http://localhost:{port}/json/version")
-        with urllib.request.urlopen(req, timeout=2) as resp:
+        with open_url(f"http://{LOCAL_HOST}:{port}/json/version", timeout=2) as resp:
             data = json.loads(resp.read())
             browser_version = data.get("Browser")
     except Exception:
@@ -51,8 +51,7 @@ def check_cdp_port(*, port: int = 9222) -> PortStatus:
     page_url = None
     page_title = None
     try:
-        req = urllib.request.Request(f"http://localhost:{port}/json")
-        with urllib.request.urlopen(req, timeout=2) as resp:
+        with open_url(f"http://{LOCAL_HOST}:{port}/json", timeout=2) as resp:
             pages = json.loads(resp.read())
             if pages:
                 page_url = pages[0].get("url")

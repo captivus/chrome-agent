@@ -9,7 +9,6 @@ and supports CDP session multiplexing.
 import asyncio
 import json
 import logging
-import urllib.request
 from collections import defaultdict
 from typing import Callable
 
@@ -17,6 +16,7 @@ import websockets
 import websockets.exceptions
 
 from .errors import CDPError, EndConnection
+from .local import LOCAL_HOST, is_local, open_url
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +48,7 @@ class CDPClient:
         self._ws = await websockets.connect(
             self._ws_url,
             max_size=_MAX_MESSAGE_SIZE,
+            proxy=None if is_local(self._ws_url) else True,
         )
         self._connected = True
         self._recv_task = asyncio.create_task(self._recv_loop())
@@ -196,7 +197,7 @@ class CDPClient:
         )
 
 
-def get_targets(port: int = 9222, *, host: str = "localhost") -> list[dict]:
+def get_targets(port: int = 9222, *, host: str = LOCAL_HOST) -> list[dict]:
     """Query Chrome's /json endpoint for available targets.
 
     Returns a list of target dicts, each with 'type', 'url', 'title',
@@ -206,8 +207,7 @@ def get_targets(port: int = 9222, *, host: str = "localhost") -> list[dict]:
     Raises ConnectionError if no browser is listening on the port.
     """
     try:
-        req = urllib.request.Request(f"http://{host}:{port}/json")
-        with urllib.request.urlopen(req, timeout=2) as resp:
+        with open_url(f"http://{host}:{port}/json", timeout=2) as resp:
             return json.loads(resp.read())
     except Exception as exc:
         raise ConnectionError(
@@ -216,7 +216,7 @@ def get_targets(port: int = 9222, *, host: str = "localhost") -> list[dict]:
         ) from exc
 
 
-def get_ws_url(port: int = 9222, target_type: str = "page", *, host: str = "localhost") -> str:
+def get_ws_url(port: int = 9222, target_type: str = "page", *, host: str = LOCAL_HOST) -> str:
     """Get the WebSocket debugger URL for the first target of the given type.
 
     For target_type="browser", queries /json/version for the browser-level
@@ -228,8 +228,7 @@ def get_ws_url(port: int = 9222, target_type: str = "page", *, host: str = "loca
     """
     if target_type == "browser":
         try:
-            req = urllib.request.Request(f"http://{host}:{port}/json/version")
-            with urllib.request.urlopen(req, timeout=2) as resp:
+            with open_url(f"http://{host}:{port}/json/version", timeout=2) as resp:
                 data = json.loads(resp.read())
                 return data["webSocketDebuggerUrl"]
         except Exception as exc:

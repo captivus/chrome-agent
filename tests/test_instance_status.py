@@ -50,7 +50,7 @@ def test_query_targets_success():
         {"id": "WORKER001", "type": "service_worker", "url": "sw.js", "title": ""},
     ]
 
-    with patch("chrome_agent.instance_status.urllib.request.urlopen") as mock_urlopen:
+    with patch("chrome_agent.instance_status.open_url") as mock_urlopen:
         mock_response = MagicMock()
         mock_response.read.return_value = json.dumps(mock_targets).encode()
         mock_response.__enter__ = lambda s: s
@@ -68,7 +68,7 @@ def test_query_targets_success():
 
 def test_query_targets_failure():
     """query_targets returns empty list on HTTP failure."""
-    with patch("chrome_agent.instance_status.urllib.request.urlopen", side_effect=Exception("connection refused")):
+    with patch("chrome_agent.instance_status.open_url", side_effect=Exception("connection refused")):
         targets = query_targets(port=9999)
 
     assert targets == []
@@ -208,7 +208,7 @@ def test_target_id_truncation():
         {"id": "abcdef1234567890", "type": "page", "url": "https://example.com", "title": "Test"},
     ]
 
-    with patch("chrome_agent.instance_status.urllib.request.urlopen") as mock_urlopen:
+    with patch("chrome_agent.instance_status.open_url") as mock_urlopen:
         mock_response = MagicMock()
         mock_response.read.return_value = json.dumps(mock_targets).encode()
         mock_response.__enter__ = lambda s: s

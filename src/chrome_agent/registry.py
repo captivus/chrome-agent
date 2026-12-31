@@ -374,9 +374,9 @@ def _cdp_port_claimants(port: int) -> set[str]:
 def _listening_inodes(port: int) -> set[str]:
     """Socket inodes of the IPv4 loopback/any LISTEN sockets on ``port``.
 
-    chrome-agent reaches a browser at ``localhost``, which resolves to
-    127.0.0.1, so only the IPv4 listener matters: a browser that lost the
-    bind for 127.0.0.1 falls back to [::1] and is unreachable here.
+    chrome-agent reaches a browser at 127.0.0.1 (see ``local.py``), so only
+    the IPv4 listener matters: a browser that lost the bind for 127.0.0.1
+    falls back to [::1] and is unreachable here.
     """
     return {inode for addr, lport, inode in _listening_sockets() or () if lport == port and addr in _IPV4_LOCAL}
 

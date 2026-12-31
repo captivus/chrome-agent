@@ -8,9 +8,9 @@ enumeration). Replaces the simple BRW-02 Browser Status.
 import json
 import logging
 import sys
-import urllib.request
 from dataclasses import dataclass, field
 
+from .local import LOCAL_HOST, open_url
 from .registry import (
     InstanceNotFoundError,
     enumerate_instances,
@@ -22,7 +22,7 @@ from .registry import (
 logger = logging.getLogger(__name__)
 
 TARGET_ID_LENGTH = 8
-STATUS_HOST = "127.0.0.1"
+STATUS_HOST = LOCAL_HOST
 
 
 @dataclass
@@ -84,8 +84,7 @@ def query_targets(*, port: int) -> list[PageTarget]:
     Filters for type=="page" only. Returns empty list on any failure.
     """
     try:
-        req = urllib.request.Request(f"http://{STATUS_HOST}:{port}/json")
-        with urllib.request.urlopen(req, timeout=2) as resp:
+        with open_url(f"http://{STATUS_HOST}:{port}/json", timeout=2) as resp:
             all_targets = json.loads(resp.read())
     except Exception:
         return []
