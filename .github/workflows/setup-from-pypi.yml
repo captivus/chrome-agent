@@ -22,7 +22,8 @@ jobs:
     steps:
       - name: Install uv and chrome-agent
         run: |
-          curl -LsSf https://astral.sh/uv/install.sh | sh
+          if [ "$RUNNER_OS" = Windows ]; then powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+          else curl -LsSf https://astral.sh/uv/install.sh | sh; fi
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           "$HOME/.local/bin/uv" tool install chrome-agent==0.10.2
       - name: Covered window
