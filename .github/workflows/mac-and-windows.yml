@@ -1,0 +1,65 @@
+# chrome-agent is written on Linux. This builds the package, installs it on a Mac and on a Windows computer the way
+# a user does, and uses it there with a real browser window.
+name: Mac and Windows
+on:
+  push:
+    branches: [main, mac-and-windows]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.13.0"
+      - run: uv build --wheel
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheel
+          path: dist/
+
+  try:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.13.0"
+      - uses: actions/download-artifact@v7
+        with:
+          name: wheel
+          path: dist/
+      - run: uv tool install dist/*.whl
+      - name: Use it
+        run: uv run --no-project --python 3.12 scripts/try-installed.py
+      - name: Tests of the parts that differ per system
+        if: always()
+        run: uv run --python 3.12 pytest -q tests/test_processes.py
+      - name: From Windows PowerShell 5.1
+        if: always() && runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          cd $HOME
+          chrome-agent launch --port 9222 -- "data:text/html,<title>Try</title>"
+          $name = (Split-Path $HOME -Leaf).ToLower() + '-01'
+          chrome-agent $name Runtime.evaluate '{"expression":"document.title","returnByValue":true}'
+          $answer = chrome-agent $name Runtime.evaluate '{\"expression\": \"document.title\", \"returnByValue\": true}' | Out-String
+          $answer
+          chrome-agent guide | Select-Object -First 3
+          chrome-agent stop $name
+          if ($answer -notmatch 'Try') { exit 1 }
+          exit 0

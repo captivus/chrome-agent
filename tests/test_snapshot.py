@@ -9,7 +9,7 @@ import socket
 
 import pytest
 
-from chrome_agent import snapcrypto, snapshot
+from chrome_agent import processes, snapcrypto, snapshot
 from chrome_agent.desktop import match_windows
 from chrome_agent.registry import allocate_port, register
 
@@ -448,7 +448,7 @@ def test_parse_procargs2_splits_argv_and_environ():
         + b"--remote-debugging-port=9222\0--user-data-dir=/tmp/x\0"
         + b"TZ=UTC\0HOME=/home/u\0\0\0"
     )
-    argv, environ = snapshot._parse_procargs2(raw)
+    argv, environ = processes._parse_procargs2(raw)
     assert argv == [
         b"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
         b"--remote-debugging-port=9222",
@@ -458,4 +458,4 @@ def test_parse_procargs2_splits_argv_and_environ():
 
 
 def test_parse_procargs2_rejects_truncated_buffer():
-    assert snapshot._parse_procargs2(b"\x01") == ([], [])
+    assert processes._parse_procargs2(b"\x01") == ([], [])

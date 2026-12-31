@@ -39,6 +39,7 @@ import subprocess
 import sys
 
 from .cdp_client import CDPClient, get_ws_url
+from .processes import own_session
 
 ISOLATED_WORLD = "__chrome_agent_marker__"
 
@@ -502,7 +503,7 @@ def spawn_supervisor(
         argv,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
-        start_new_session=True,
+        **own_session(),
     )
 
 

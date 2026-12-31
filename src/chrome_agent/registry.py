@@ -25,8 +25,17 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import processes
 from .state_dir import STATE_DIR
-from .utils import on_another_network, process_is_ours, runs_beside_us
+from .utils import (
+    GONE,
+    on_another_network,
+    process_is_ours,
+    release_lock,
+    runs_beside_us,
+    take_lock,
+    while_in_use,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -186,7 +195,7 @@ def _load_registry(registry_path: str) -> dict:
     if not os.path.exists(registry_path):
         return {}
     try:
-        with open(registry_path) as f:
+        with while_in_use(lambda: open(registry_path)) as f:
             return json.load(f)
     except (json.JSONDecodeError, OSError) as exc:
         logger.warning("Corrupted registry at %s, resetting to empty: %s", registry_path, exc)
@@ -206,7 +215,7 @@ def _save_registry(registry: dict, registry_path: str) -> None:
         with os.fdopen(fd, "w") as f:
             json.dump(registry, f, indent=2)
         os.chmod(tmp_path, 0o664)
-        os.replace(tmp_path, registry_path)
+        while_in_use(lambda: os.replace(tmp_path, registry_path))
     except BaseException:
         try:
             os.unlink(tmp_path)
@@ -244,26 +253,20 @@ def _registry_lock(registry_path: str):
         finally:
             state[1] -= 1
             if state[1] == 0 and state[2] is not None:
-                os.close(state[2])  # closing the descriptor releases the flock
+                release_lock(state[2])
                 state[2] = None
 
 
 def _flock(lock_path: str) -> int | None:
     try:
-        import fcntl
-    except ImportError:
-        return None
-    try:
         os.makedirs(os.path.dirname(lock_path), exist_ok=True)
         fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o664)
     except OSError:
         return None
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-    except OSError:
-        os.close(fd)
-        return None
-    return fd
+    if take_lock(fd):
+        return fd
+    os.close(fd)
+    return None
 
 
 @contextlib.contextmanager
@@ -331,7 +334,7 @@ def _port_is_listening(port: int) -> bool:
 def _cdp_port_claimants(port: int) -> set[str]:
     """Profile dirs of every process claiming CDP ``port`` on its command line.
 
-    Scans ``/proc`` command lines for ``--remote-debugging-port=<port>``.
+    Scans command lines for ``--remote-debugging-port=<port>``.
     Chrome always carries that flag together with ``--user-data-dir``, and
     browsers launched inside PID-namespaced sandboxes still appear here under
     their real host PIDs -- so this attributes a listening port to profile
@@ -343,30 +346,12 @@ def _cdp_port_claimants(port: int) -> set[str]:
     two browsers launched with the same ``--remote-debugging-port``; only one
     won the bind) -- callers must ask "is OUR dir among the claimants", never
     "who is THE owner". An empty set means nothing attributable was found
-    (non-Linux, or no claiming process).
+    (the system would not say, or no claiming process).
     """
     needle = f"--remote-debugging-port={port}"
     claimants: set[str] = set()
-    try:
-        entries = os.listdir("/proc")
-    except OSError:
-        return claimants
-    for entry in entries:
-        if not entry.isdigit():
-            continue
-        try:
-            with open(f"/proc/{entry}/cmdline", "rb") as f:
-                raw = f.read()
-        except OSError:
-            continue
-        # Chrome REWRITES its argv into a single space-joined string (one
-        # trailing NUL), so a plain NUL split yields one giant element.
-        # Normalize NULs to spaces and tokenize on whitespace -- correct for
-        # both encodings. (A --user-data-dir path containing spaces would
-        # truncate at the first space; chrome-agent's own session dirs never
-        # contain spaces, and a truncated foreign path simply mismatches,
-        # which is the conservative direction.)
-        tokens = raw.replace(b"\0", b" ").decode(errors="replace").split()
+    for entry in processes.list_pids():
+        tokens = processes.tokens(entry)
         if needle not in tokens:
             continue
         elsewhere = on_another_network(entry)
@@ -392,6 +377,11 @@ def _listening_inodes(port: int) -> set[str]:
     bind for 127.0.0.1 falls back to [::1] and is unreachable here.
     """
     return {inode for addr, lport, inode in _listening_sockets() or () if lport == port and addr in _IPV4_LOCAL}
+
+
+def _is_served(port: int) -> bool:
+    """Whether anything answers at 127.0.0.1 on ``port``, by what the system lists: nothing is opened or bound."""
+    return bool(_listening_inodes(port) if processes.HAVE_PROC else processes.listening_pids(port))
 
 
 def port_listener_is_foreign(port: int) -> bool:
@@ -424,38 +414,18 @@ def port_listener_profile(port: int) -> str | None:
     Finds the process that holds the listening socket (not merely one that
     names the port on its command line: two browsers given the same port
     both claim it, and only one serves it). Returns None when this cannot
-    be told (non-Linux, no listener, or the holder is not readable) -- callers
+    be told (no listener, or the holder is not readable) -- callers
     treat None as "unknown", never as "someone else's".
     """
-    inodes = _listening_inodes(port)
-    if not inodes:
-        return None
-    targets = {f"socket:[{i}]" for i in inodes}
     needle = f"--remote-debugging-port={port}"
-    try:
-        entries = os.listdir("/proc")
-    except OSError:
-        return None
-    for entry in entries:
-        if not entry.isdigit():
-            continue
-        try:
-            with open(f"/proc/{entry}/cmdline", "rb") as f:
-                tokens = f.read().replace(b"\0", b" ").decode(errors="replace").split()
-            if needle not in tokens or any(t.startswith("--type=") for t in tokens):
-                continue
-            fds = os.listdir(f"/proc/{entry}/fd")
-        except OSError:
-            continue
-        for fd in fds:
-            try:
-                if os.readlink(f"/proc/{entry}/fd/{fd}") in targets:
-                    for token in tokens:
-                        if token.startswith("--user-data-dir="):
-                            return token.split("=", 1)[1]
-                    return ""
-            except OSError:
-                continue
+
+    def names_the_port(pid: str) -> bool:
+        tokens = processes.tokens(pid)
+        return needle in tokens and not any(t.startswith("--type=") for t in tokens)
+
+    for pid in _port_holders(port, names_the_port):
+        tokens = processes.tokens(pid)
+        return next((t.split("=", 1)[1] for t in tokens if t.startswith("--user-data-dir=")), "")
     return None
 
 
@@ -467,20 +437,20 @@ def _names_profile(pid: int | str, user_data_dir: str) -> bool:
     single string that Chrome makes of its command line.
     """
     flag = f"--user-data-dir={user_data_dir}"
-    try:
-        with open(f"/proc/{pid}/cmdline", "rb") as f:
-            args = f.read().rstrip(b"\0").decode(errors="replace").split("\0")
-    except OSError:
-        return False
-    return flag in args if len(args) > 1 else f" {flag} " in f"{args[0]} "
+    args = [arg.decode(errors="replace") for arg in processes.argv_bytes(pid)]
+    return flag in args if len(args) != 1 else f" {flag} " in f"{args[0]} "
 
 
-def _port_holders(port: int) -> list[str]:
-    """The processes that hold the listening socket of ``port``, whatever their command lines say; [] if it cannot be told."""
+def _port_holders(port: int, only=lambda pid: True) -> list[str]:
+    """The processes that hold the listening socket of ``port``, whatever their command lines say; [] if it cannot be told.
+
+    ``only`` picks the processes to look at (looking through the open files of every one takes a while)."""
+    if not processes.HAVE_PROC:
+        return [pid for pid in processes.listening_pids(port) if only(pid)]
     targets = {f"socket:[{i}]" for i in _listening_inodes(port)}
     found = []
     for entry in os.listdir("/proc") if targets else ():
-        if not entry.isdigit():
+        if not entry.isdigit() or not only(entry):
             continue
         try:
             for fd in os.listdir(f"/proc/{entry}/fd"):
@@ -501,7 +471,7 @@ def _port_serves(port: int, user_data_dir: str) -> bool:
     Only the process that holds the listening socket counts: another browser
     may name the same port, or serve it without naming it. Where the holder
     cannot be read, a second claimant leaves it open, and then the port is not
-    taken for ours. No evidence at all (no ``/proc``) counts as ours.
+    taken for ours. No evidence at all counts as ours.
     """
     holders = _port_holders(port)
     if holders:
@@ -512,18 +482,14 @@ def _port_serves(port: int, user_data_dir: str) -> bool:
 
 
 def _profile_in_use(user_data_dir: str) -> int | None:
-    """A process beside us that was started on this profile, or None (also without ``/proc``).
+    """A process beside us that was started on this profile, or None.
 
     The recorded PID may be that of a wrapper that ended long ago.
     """
     if not user_data_dir:
         return None
-    try:
-        entries = os.listdir("/proc")
-    except OSError:
-        return None
-    for entry in entries:
-        if entry.isdigit() and _names_profile(entry, user_data_dir) and runs_beside_us(entry):
+    for entry in processes.list_pids():
+        if _names_profile(entry, user_data_dir) and runs_beside_us(entry):
             return int(entry)
     return None
 
@@ -556,12 +522,12 @@ def _instance_is_alive(
        profile dir is among the claimants, or still in use otherwise. This also keeps the snap/wrapper
        fork case alive (recorded PID exits immediately, real browser claims
        the port with our profile).
-    4. **Unattributable listener** -- no ``/proc`` evidence either way:
+    4. **Unattributable listener** -- no evidence either way:
        treat as alive (conservative; never destroy on ambiguity).
     """
     if process_is_ours(pid=pid, expected_start=pid_start):
         return True
-    listening = _port_is_listening(port) if probe_port else bool(_listening_inodes(port))
+    listening = _port_is_listening(port) if probe_port else _is_served(port)
     if not listening:
         return _profile_in_use(user_data_dir) is not None
     claimants = _cdp_port_claimants(port=port)
@@ -605,7 +571,7 @@ def port_is_taken(port: int) -> bool:
     A firewall that keeps accounts apart refuses the connection, which looks
     like a free port. ``/proc/net/tcp`` lists every account's listeners.
     """
-    return _port_is_listening(port) or bool(_listening_inodes(port))
+    return _port_is_listening(port) or _is_served(port)
 
 
 def allocate_port(registry: dict, reserved: set[int] | None = None) -> int:
@@ -879,22 +845,13 @@ class StillRunningError(RuntimeError):
         )
 
 
-def _has_ended(pid: int) -> bool:
-    """Whether a process has ended and only waits for its parent to collect it (Linux)."""
-    try:
-        with open(f"/proc/{pid}/stat") as f:
-            return f.read().rpartition(")")[2].split()[0] in ("Z", "X")
-    except (OSError, IndexError):
-        return False
-
-
 def _running_pid(pid: int, pid_start: str | None, user_data_dir: str) -> int | None:
     """The process our browser still runs as: the recorded one, or another on its profile. None when it is gone.
 
     A recorded PID that was never ours (a foreign alias) does not count, nor
     does one that has ended but was not collected by its parent yet.
     """
-    if process_is_ours(pid=pid, expected_start=pid_start) and not _has_ended(pid):
+    if process_is_ours(pid=pid, expected_start=pid_start) and not processes.has_ended(pid):
         return pid
     return _profile_in_use(user_data_dir)
 
@@ -920,7 +877,7 @@ def _terminate(info: InstanceInfo, seconds: float) -> None:
     if process_is_ours(pid=info.pid, expected_start=info.pid_start):
         try:
             os.kill(info.pid, 15)
-        except ProcessLookupError:
+        except GONE:
             pass
     if not _gone_within(info.pid, info.pid_start, info.user_data_dir, seconds):
         raise StillRunningError(
@@ -1046,8 +1003,8 @@ def _forget(info: InstanceInfo, path: str) -> None:
         if not _same_browser(registry.get(info.name), vars(info)):
             return
         del registry[info.name]
-    if info.user_data_dir and os.path.exists(info.user_data_dir):
-        shutil.rmtree(info.user_data_dir, ignore_errors=True)
+    if info.user_data_dir:
+        _remove_session_dir(info.user_data_dir)
 
 
 def _remove_session_dir(session_dir: str) -> None:

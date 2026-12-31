@@ -17,7 +17,8 @@ import subprocess
 import sys
 import time
 
-from .utils import process_start_time
+from .processes import has_ended, own_session
+from .utils import IS_WINDOWS, process_is_running, process_start_time
 
 
 class StartupGuard:
@@ -34,7 +35,7 @@ class StartupGuard:
             proc = subprocess.Popen(
                 [sys.executable, "-m", "chrome_agent.startup_guard", str(pid), pid_start],
                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                start_new_session=True, close_fds=True,
+                close_fds=True, **own_session(),
             )
         except OSError:
             return cls(None)
@@ -65,17 +66,17 @@ class StartupGuard:
 
 def _same(pid: int, start: str) -> bool:
     """Still that very process, and not already ended (a zombie waits only for its parent to collect it)."""
-    try:
-        with open(f"/proc/{pid}/stat") as f:
-            if f.read().rsplit(")", 1)[1].split()[0] in ("Z", "X"):
-                return False
-    except OSError:
-        pass
-    return process_start_time(pid=pid) == start
+    return process_is_running(pid) and not has_ended(pid) and process_start_time(pid=pid) == start
 
 
 def end_browser(pid: int, start: str) -> None:
     if not _same(pid, start):
+        return
+    if IS_WINDOWS:  # its helpers end by themselves
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
         return
     for sig, wait in ((signal.SIGTERM, 5.0), (signal.SIGKILL, 2.0)):
         try:
@@ -97,7 +98,8 @@ def end_browser(pid: int, start: str) -> None:
 def main(argv: list[str]) -> int:
     pid, start = int(argv[1]), argv[2]
     signal.signal(signal.SIGINT, signal.SIG_IGN)
-    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    if hasattr(signal, "SIGHUP"):
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
     got = b""
     while True:
         try:

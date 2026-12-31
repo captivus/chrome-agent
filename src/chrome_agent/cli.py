@@ -1428,6 +1428,9 @@ async def _run_cdp_one_shot(
             params = json.loads(params_str)
         except json.JSONDecodeError as exc:
             print(f"Error: invalid JSON parameters: {exc}", file=sys.stderr)
+            if sys.platform == "win32" and '"' not in params_str:
+                print("The double quotes were lost on the way: Windows PowerShell 5 takes them out. Put a backslash "
+                      """before each one, as in '{\\"expression\\": \\"document.title\\"}'""", file=sys.stderr)
             sys.exit(1)
         if not isinstance(params, dict):
             print("Error: parameters must be a JSON object", file=sys.stderr)
@@ -1515,6 +1518,13 @@ def _looks_like_method(arg: str) -> bool:
 
 def main() -> None:
     """CLI entry point."""
+    if sys.platform == "win32":
+        # Output that goes to a file or a pipe gets the code page of the computer there, which cannot write
+        # every character of the guide, or of a page.
+        for stream in (sys.stdin, sys.stdout, sys.stderr):
+            if stream is not None:
+                stream.reconfigure(encoding="utf-8")
+
     # Phase 0: Extract the target-selection flags before routing
     args, target_spec, target_by = _extract_flags(sys.argv[1:])
 

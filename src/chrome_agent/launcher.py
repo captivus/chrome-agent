@@ -18,7 +18,8 @@ from .connection import check_cdp_port
 from .registry import _profile_in_use, REGISTRY_PATH, InstanceInfo, allocate_port, register, cleanup
 from .registry import _load_registry, _resolve_path
 from .state_dir import STATE_DIR
-from .utils import process_is_ours, process_is_running, process_start_time
+from .processes import own_session
+from .utils import process_is_ours, process_is_running, process_start_time, release_lock, take_lock
 
 logger = logging.getLogger(__name__)
 
@@ -31,11 +32,7 @@ _LAUNCH_LOCK_WAIT = 45.0
 
 async def _acquire_launch_lock() -> int | None:
     """Take the launch lock (a lock file in the session root); None if it
-    cannot be had (no fcntl, unwritable root, or the wait ran out)."""
-    try:
-        import fcntl
-    except ImportError:
-        return None
+    cannot be had (unwritable root, or the wait ran out)."""
     try:
         os.makedirs(_SESSION_ROOT, exist_ok=True)
         fd = os.open(os.path.join(_SESSION_ROOT, "launch.lock"), os.O_RDWR | os.O_CREAT, 0o664)
@@ -43,23 +40,22 @@ async def _acquire_launch_lock() -> int | None:
         return None
     deadline = asyncio.get_event_loop().time() + _LAUNCH_LOCK_WAIT
     while True:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        taken = take_lock(fd, wait=False)
+        if taken:
             return fd
-        except BlockingIOError:
-            if asyncio.get_event_loop().time() >= deadline:
-                logger.warning("Launch lock still held after %.0fs; launching without it", _LAUNCH_LOCK_WAIT)
-                os.close(fd)
-                return None
-            await asyncio.sleep(0.1)
-        except OSError:
+        if taken is None:
             os.close(fd)
             return None
+        if asyncio.get_event_loop().time() >= deadline:
+            logger.warning("Launch lock still held after %.0fs; launching without it", _LAUNCH_LOCK_WAIT)
+            os.close(fd)
+            return None
+        await asyncio.sleep(0.1)
 
 
 def _release_launch_lock(fd: int | None) -> None:
     if fd is not None:
-        os.close(fd)  # closing the descriptor releases the flock
+        release_lock(fd)
 
 
 class BrowserNotFoundError(Exception):
@@ -183,7 +179,7 @@ async def launch_browser(
     ready, registers the instance in the registry, and optionally applies
     a fingerprint profile.
 
-    Session data is stored under /tmp/chrome-agent/session-<id>/.
+    Session data is stored under the state folder (state_dir.py), in session-<id>/.
     The browser continues running after this function returns.
 
     Restoring a saved session reuses this path with a few overrides:
@@ -409,7 +405,7 @@ async def launch_browser(
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
             env=env,
-            start_new_session=True,
+            **own_session(),
         )
         # Capture the process's start-time identity token immediately, while the
         # PID is guaranteed to still be this process (wrapper installs can exit
@@ -645,6 +641,9 @@ def cleanup_sessions(
             # The lock file can be missing under a running browser (one whose
             # directory was deleted once and made again): ask the processes too.
             if _profile_in_use(session_dir) is not None:
+                continue
+            # Chrome on Windows has no SingletonLock: it holds this file, which goes when it ends.
+            if os.path.exists(os.path.join(session_dir, "lockfile")):
                 continue
 
             lock_file = os.path.join(session_dir, "SingletonLock")

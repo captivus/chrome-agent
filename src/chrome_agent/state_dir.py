@@ -6,7 +6,9 @@ there, so a second account on the machine could not launch a browser at all.
 Now an account keeps using ``/tmp/chrome-agent`` when it is its own (or nobody
 has it yet), and otherwise gets ``~/.local/state/chrome-agent``, private to it
 (in its home, because anyone could create a guessable name in ``/tmp`` first).
-``CHROME_AGENT_DIR`` overrides both.
+``CHROME_AGENT_DIR`` overrides both. On Windows it is always the folder in the home:
+``/tmp`` means another folder on every drive there, and the system's temporary
+folder is another one for a program that sets ``TMP`` for its commands.
 
 An account can also have browser ports of its own: ``~/.config/chrome-agent/ports``
 with one line such as ``9500-9599``. A file, because a login, cron and a service
@@ -37,10 +39,10 @@ def account_dir(shared: str, env: str) -> str:
     chosen = os.environ.get(env)
     if chosen:
         return os.path.abspath(chosen)   # no trailing slash: callers compare with it as a prefix
-    if not hasattr(os, "getuid"):
-        return shared
     base = os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
     own = os.path.join(base, os.path.basename(shared))
+    if not hasattr(os, "getuid"):  # Windows
+        return own
     if _mine(own):
         return own
     try:
