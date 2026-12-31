@@ -101,6 +101,11 @@ jobs:
           for o in nb.cells[0].outputs: print(o.get("text") or o)
           PY
           uv run python cell2.py | tee ~/out/notebook.txt
+      - name: The picture of that launch, as text
+        if: always()
+        run: |
+          cd ~/out; sips -Z 1000 -s format jpeg -s formatOptions 45 notebook-subprocess-desktop.png --out p.jpg > /dev/null
+          echo; echo "PICTURE $(base64 -i p.jpg | tr -d '\n' | fold -w 3000 | sed 's/^/P:/' | tr '\n' ' ')" | tr ' ' '\n'
       - name: Result
         if: always()
         shell: bash
@@ -261,6 +266,15 @@ jobs:
           $env:PYTHONUTF8 = '1'
           uv run python cell2.py | Out-File -Encoding utf8 $HOME\out\notebook.txt
           Get-Content $HOME\out\notebook.txt; exit 0
+      - name: The picture of that launch, as text
+        if: always()
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          $i = [System.Drawing.Image]::FromFile("$HOME\out\notebook-subprocess-desktop.png")
+          $s = New-Object System.Drawing.Bitmap $i, 1000, ([int](1000 * $i.Height / $i.Width))
+          $s.Save("$HOME\out\p.jpg", [System.Drawing.Imaging.ImageFormat]::Jpeg)
+          $b = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$HOME\out\p.jpg"))
+          for ($n = 0; $n -lt $b.Length; $n += 3000) { "P:" + $b.Substring($n, [Math]::Min(3000, $b.Length - $n)) }
       - name: Result
         if: always()
         shell: bash

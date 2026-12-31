@@ -50,7 +50,8 @@ for how in ("subprocess", "!"):
             it = {}
         windows = "not counted"
         if sys.platform.startswith("linux"):
-            windows = len(run("xdotool", "search", "--onlyvisible", "--pid", str(it["pid"]))[0].split()) if it else 0
+            pids = run("pgrep", "-f", "remote-debugging-port=9222")[0].split()
+            windows = sum(len(run("xdotool", "search", "--onlyvisible", "--pid", p)[0].split()) for p in pids)
         seen = bool(browser) and windows != 0
         print(f"-- port answers: {browser}; display: {it.get('display')}; windows on this screen: {windows}", flush=True)
         picture(f"notebook-{'bang' if how == '!' else how}-{'desktop' if option else 'plain'}")
