@@ -1,17 +1,40 @@
-# On this branch only: how long a small Python web server takes to answer on a Mac. Started by hand; it reports and ends green.
+# On this branch only: the published chrome-agent 0.10.3, installed by number on three clean computers, and the seconds for one command.
+# Started by hand. It reports: the run ends green, and the summary says what happened.
 name: Setup from PyPI
 on:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  server:
-    runs-on: macos-latest
-    timeout-minutes: 12
+  published:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     continue-on-error: true
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUTF8: "1"
     steps:
-      - name: Start a server again and again
+      - name: Install uv and chrome-agent
         run: |
-          curl -LsSf https://astral.sh/uv/install.sh | sh
-          curl -fsSLO https://raw.githubusercontent.com/captivus/chrome-agent/${{ github.sha }}/scripts/server-start.py
-          "$HOME/.local/bin/uv" run --no-project --python 3.12 python server-start.py 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || true
+          if [ "$RUNNER_OS" = Windows ]; then powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+          else curl -LsSf https://astral.sh/uv/install.sh | sh; fi
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          for i in 1 2 3 4 5 6 7 8 9 10; do "$HOME/.local/bin/uv" tool install --refresh chrome-agent==0.10.3 && break; sleep 20; done
+          "$HOME/.local/bin/chrome-agent" --version
+      - name: Seconds for one command
+        if: always()
+        timeout-minutes: 6
+        run: |
+          mkdir -p out; curl -fsSLO https://raw.githubusercontent.com/captivus/chrome-agent/${{ github.sha }}/scripts/seconds-per-command.py
+          screen=""; if [ "$RUNNER_OS" = Linux ]; then which xvfb-run || { sudo apt-get update -q; sudo apt-get install -yq xvfb; }; screen="xvfb-run -a"; fi
+          $screen uv run --no-project --python 3.12 python seconds-per-command.py "$(chrome-agent --version)" 2>&1 | tee -a out/log.txt || true
+      - name: Result
+        if: always()
+        run: |
+          { echo "${{ matrix.os }}, ${{ job.status }}"; grep -E "^SPEED" out/log.txt || echo "no result"; } | tee -a "$GITHUB_STEP_SUMMARY" || true
