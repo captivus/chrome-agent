@@ -1,286 +1,52 @@
-# Installs the published chrome-agent on a clean Mac and a clean Windows machine the way a new user does,
-# opens a browser with it, and sends it a few commands. Every step runs even when an earlier one failed.
-# Started by hand. It reports: the run ends green, and its summary says whether each computer passed.
+# On this branch only: does a click reach a Chrome window that another window covers, on a Mac and on Windows?
+# Started by hand. It reports: the run ends green, and the log says what happened in each state.
 name: Setup from PyPI
 on:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  mac:
-    runs-on: macos-latest
-    timeout-minutes: 25
+  covered:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     continue-on-error: true
     defaults:
       run:
-        # a new login shell for each step, as a new Terminal window gives
-        shell: zsh -l {0}
-    steps:
-      - name: The machine
-        run: |
-          mkdir -p ~/out; sw_vers; uname -m; echo $SHELL
-          "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version
-          which uv python3 || true
-      - name: 3 install uv
-        if: always()
-        run: curl -LsSf https://astral.sh/uv/install.sh | sh
-      - name: 3 check uv in a new terminal
-        if: always()
-        run: which uv; uv --version
-      - name: 4 folder and JupyterLab
-        if: always()
-        timeout-minutes: 6
-        run: |
-          cd ~
-          uv init web-agents --bare --python 3.12
-          cd web-agents
-          uv add jupyterlab websockets
-          nohup uv run jupyter lab > ~/out/jupyter.log 2>&1 &
-          for i in {1..45}; do curl -s http://localhost:8888/api && break; sleep 1; done; echo
-          cat > cell.py <<'PY'
-          import nbformat, nbclient
-          nb = nbformat.v4.new_notebook(cells=[nbformat.v4.new_code_cell('import websockets; print("ready")')])
-          nbclient.NotebookClient(nb).execute()
-          print("cell output:", nb.cells[0].outputs)
-          PY
-          uv run python cell.py
-          screencapture -x ~/out/4-jupyter.png || true
-          tail -5 ~/out/jupyter.log
-      - name: 5 install chrome-agent
-        if: always()
-        run: uv tool install --refresh chrome-agent==0.10.2
-      - name: 5 check chrome-agent in a new terminal
-        if: always()
-        run: which chrome-agent; chrome-agent --version
-      - name: 6 launch
-        if: always()
-        timeout-minutes: 3
-        run: |
-          cd ~/web-agents
-          chrome-agent launch --port 9222 -- "https://agentsfortheweb.com"
-      - name: 6 curl
-        if: always()
-        run: |
-          curl http://localhost:9222/json/version; sleep 5
-          screencapture -x ~/out/6-launch.png || true
-      - name: 6 status
-        if: always()
-        timeout-minutes: 2
-        run: chrome-agent status web-agents-01
-      - name: 7 install Claude Code (no sign-in)
-        if: always()
-        timeout-minutes: 5
-        run: curl -fsSL https://claude.ai/install.sh | bash
-      - name: 7 check it in a new terminal
-        if: always()
-        run: cd ~/web-agents; which claude; claude --version
-      - name: 8 the commands an agent would use
-        if: always()
-        timeout-minutes: 3
-        run: |
-          chrome-agent guide | head -3
-          chrome-agent web-agents-01 Page.navigate '{"url":"https://agentsfortheweb.com"}'; sleep 5
-          chrome-agent web-agents-01 Runtime.evaluate '{"expression":"(()=>{const e=[...document.querySelectorAll(`h3`)].filter(x=>/page fights back/i.test(x.textContent))[0];const y=scrollY;e.scrollIntoView({block:`center`,behavior:`instant`});return e.textContent.trim()+`, scrolled `+Math.round(scrollY-y)})()","returnByValue":true}'
-      - name: Launch again while it is open (expected to be refused)
-        if: always()
-        timeout-minutes: 3
-        run: cd ~/web-agents; chrome-agent launch --port 9222 -- "https://agentsfortheweb.com" || echo "refused, exit $?"
-      - name: Stop
-        if: always()
-        timeout-minutes: 2
-        run: chrome-agent stop web-agents-01; sleep 2; curl -s -m 3 http://localhost:9222/json/version || echo "port closed"
-      - name: A launch from a notebook cell
-        if: always()
-        timeout-minutes: 6
-        run: |
-          cd ~/web-agents; curl -fsSLO https://raw.githubusercontent.com/captivus/chrome-agent/${{ github.sha }}/scripts/from-notebook.py
-          cat > cell2.py <<'PY'
-          import nbformat, nbclient
-          nb = nbformat.v4.new_notebook(cells=[nbformat.v4.new_code_cell("%run from-notebook.py")])
-          nbclient.NotebookClient(nb, timeout=240, allow_errors=True).execute()
-          for o in nb.cells[0].outputs: print(o.get("text") or o)
-          PY
-          uv run python cell2.py | tee ~/out/notebook.txt
-      - name: The picture of that launch, as text
-        if: always()
-        run: |
-          cd ~/out; sips -Z 1000 -s format jpeg -s formatOptions 45 notebook-subprocess-desktop.png --out p.jpg > /dev/null
-          echo; echo "PICTURE $(base64 -i p.jpg | tr -d '\n' | fold -w 3000 | sed 's/^/P:/' | tr '\n' ' ')" | tr ' ' '\n'
-      - name: Result
-        if: always()
         shell: bash
-        run: |
-          echo "${{ runner.os }}, $("$HOME/.local/bin/chrome-agent" --version), ${{ job.status }}, $(grep -ao "NOTEBOOK LAUNCH.*" "$HOME/out/notebook.txt" || echo "notebook launch: no result")" | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Keep the output
-        if: always()
-        uses: actions/upload-artifact@v7.0.2
-        with: {name: mac, path: ~/out}
-
-  windows:
-    runs-on: windows-latest
-    timeout-minutes: 25
-    continue-on-error: true
-    defaults:
-      run:
-        # Windows PowerShell 5.1, what "PowerShell" in the Start menu opens
-        shell: powershell
     env:
-      # a new PowerShell window reads PATH from the registry; a workflow step does not, so each step does it itself
-      NEWTERM: $env:Path = [Environment]::GetEnvironmentVariable('Path','User') + ';' + [Environment]::GetEnvironmentVariable('Path','Machine')
+      PYTHONUTF8: "1"
     steps:
-      - name: The machine
+      - name: Install uv and chrome-agent
         run: |
-          New-Item -ItemType Directory -Force $HOME\out | Out-Null
-          [Environment]::OSVersion.VersionString; $PSVersionTable.PSVersion.ToString()
-          Get-ExecutionPolicy -List
-          (Get-Item "C:\Program Files\Google\Chrome\Application\chrome.exe").VersionInfo.ProductVersion
-          Get-Command uv, python -ErrorAction SilentlyContinue | Format-Table Name, Source
-          @'
-          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
-          $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height
-          [System.Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
-          $i.Save($args[0])
-          '@ | Set-Content $HOME\shot.ps1
-      - name: 3 install uv
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/uv" tool install chrome-agent==0.10.2
+      - name: Covered window
         if: always()
-        run: powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
-      - name: 3 check uv in a new terminal
+        timeout-minutes: 8
+        run: |
+          mkdir -p out; curl -fsSLO https://raw.githubusercontent.com/captivus/chrome-agent/${{ github.sha }}/scripts/covered-window.py
+          uv run --no-project --python 3.12 --with pillow python covered-window.py out 2>&1 | tee out/log.txt || true
+      - name: Two pictures, as text
         if: always()
         run: |
-          iex $env:NEWTERM
-          (Get-Command uv).Source; uv --version
-      - name: 4 folder and JupyterLab
-        if: always()
-        timeout-minutes: 6
-        run: |
-          iex $env:NEWTERM
-          $ErrorActionPreference = 'Continue'
-          cd $HOME
-          uv init web-agents --bare --python 3.12
-          cd web-agents
-          uv add jupyterlab websockets
-          Start-Process uv -ArgumentList 'run','jupyter','lab' -RedirectStandardError $HOME\out\jupyter.log -RedirectStandardOutput $HOME\out\jupyter-out.log
-          foreach ($n in 1..60) { curl.exe -s http://localhost:8888/api; if ($LASTEXITCODE -eq 0) { break }; Start-Sleep 1 }
-          @'
-          import nbformat, nbclient
-          nb = nbformat.v4.new_notebook(cells=[nbformat.v4.new_code_cell('import websockets; print("ready")')])
-          nbclient.NotebookClient(nb).execute()
-          print("cell output:", nb.cells[0].outputs)
-          '@ | Set-Content cell.py
-          uv run python cell.py
-          & $HOME\shot.ps1 $HOME\out\4-jupyter.png
-          Get-Content $HOME\out\jupyter.log -Tail 5
-      - name: 5 install chrome-agent
-        if: always()
-        run: |
-          iex $env:NEWTERM
-          $ErrorActionPreference = 'Continue'
-          uv tool install --refresh chrome-agent==0.10.2
-      - name: 5 check chrome-agent in a new terminal
-        if: always()
-        run: |
-          iex $env:NEWTERM
-          (Get-Command chrome-agent).Source; chrome-agent --version
-      - name: 6 launch
-        if: always()
-        timeout-minutes: 3
-        run: |
-          iex $env:NEWTERM
-          $ErrorActionPreference = 'Continue'
-          cd $HOME\web-agents
-          chrome-agent launch --port 9222 -- "https://agentsfortheweb.com"
-      - name: 6 curl
-        if: always()
-        run: |
-          $ErrorActionPreference = 'Continue'
-          curl.exe http://localhost:9222/json/version; Start-Sleep 5
-          & $HOME\shot.ps1 $HOME\out\6-launch.png
-      - name: 6 status
-        if: always()
-        timeout-minutes: 2
-        run: |
-          iex $env:NEWTERM
-          $ErrorActionPreference = 'Continue'
-          chrome-agent status web-agents-01
-      - name: 7 install Claude Code (no sign-in)
-        if: always()
-        timeout-minutes: 5
-        run: |
-          iex $env:NEWTERM
-          irm https://claude.ai/install.ps1 | iex
-      - name: 7 check it in a new terminal
-        if: always()
-        run: |
-          iex $env:NEWTERM
-          cd ~/web-agents
-          (Get-Location).Path; (Get-Command claude).Source; claude --version
-      - name: 8 the commands an agent would use, from PowerShell
-        if: always()
-        timeout-minutes: 3
-        run: |
-          iex $env:NEWTERM
-          $ErrorActionPreference = 'Continue'
-          chrome-agent guide | Select-Object -First 3
-          chrome-agent web-agents-01 Page.navigate '{"url":"https://agentsfortheweb.com"}'; Start-Sleep 5
-          chrome-agent web-agents-01 Runtime.evaluate '{"expression":"document.title","returnByValue":true}'
-          chrome-agent web-agents-01 Runtime.evaluate '{"expression":"(()=>{const e=[...document.querySelectorAll(`h3`)].filter(x=>/page fights back/i.test(x.textContent))[0];const y=scrollY;e.scrollIntoView({block:`center`,behavior:`instant`});return e.textContent.trim()+`, scrolled `+Math.round(scrollY-y)})()","returnByValue":true}'
-      - name: 8 the same from Git Bash
-        if: always()
-        timeout-minutes: 3
-        shell: bash
-        run: |
-          export PATH="$HOME/.local/bin:$PATH"
-          chrome-agent web-agents-01 Page.navigate '{"url":"https://agentsfortheweb.com"}'; sleep 5
-          chrome-agent web-agents-01 Runtime.evaluate '{"expression":"(()=>{const e=[...document.querySelectorAll(`h3`)].filter(x=>/page fights back/i.test(x.textContent))[0];const y=scrollY;e.scrollIntoView({block:`center`,behavior:`instant`});return e.textContent.trim()+`, scrolled `+Math.round(scrollY-y)})()","returnByValue":true}'
-      - name: Launch again while it is open (expected to be refused)
-        if: always()
-        timeout-minutes: 3
-        run: |
-          iex $env:NEWTERM
-          $ErrorActionPreference = 'Continue'
-          cd $HOME\web-agents
-          chrome-agent launch --port 9222 -- "https://agentsfortheweb.com"
-          "exit $LASTEXITCODE"; exit 0
-      - name: Stop
-        if: always()
-        timeout-minutes: 2
-        run: |
-          iex $env:NEWTERM
-          $ErrorActionPreference = 'Continue'
-          chrome-agent stop web-agents-01; Start-Sleep 2
-          curl.exe -s -m 3 http://localhost:9222/json/version; "curl exit $LASTEXITCODE (7 = port closed)"; exit 0
-      - name: A launch from a notebook cell
-        if: always()
-        timeout-minutes: 6
-        run: |
-          iex $env:NEWTERM
-          $ErrorActionPreference = 'Continue'
-          cd $HOME\web-agents; curl.exe -fsSLO https://raw.githubusercontent.com/captivus/chrome-agent/${{ github.sha }}/scripts/from-notebook.py
-          @'
-          import nbformat, nbclient
-          nb = nbformat.v4.new_notebook(cells=[nbformat.v4.new_code_cell("%run from-notebook.py")])
-          nbclient.NotebookClient(nb, timeout=240, allow_errors=True).execute()
-          for o in nb.cells[0].outputs: print(o.get("text") or o)
-          '@ | Set-Content cell2.py
-          $env:PYTHONUTF8 = '1'
-          uv run python cell2.py | Out-File -Encoding utf8 $HOME\out\notebook.txt
-          Get-Content $HOME\out\notebook.txt; exit 0
-      - name: The picture of that launch, as text
-        if: always()
-        run: |
-          Add-Type -AssemblyName System.Drawing
-          $i = [System.Drawing.Image]::FromFile("$HOME\out\notebook-subprocess-desktop.png")
-          $s = New-Object System.Drawing.Bitmap $i, 1000, ([int](1000 * $i.Height / $i.Width))
-          $s.Save("$HOME\out\p.jpg", [System.Drawing.Imaging.ImageFormat]::Jpeg)
-          $b = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$HOME\out\p.jpg"))
-          for ($n = 0; $n -lt $b.Length; $n += 3000) { "P:" + $b.Substring($n, [Math]::Min(3000, $b.Length - $n)) }
+          cat > small.py <<'PY'
+          import base64, io, pathlib
+          from PIL import Image
+          for name in ("2-covered", "4-after-bringToFront"):
+              file = pathlib.Path("out", name + ".png")
+              if file.exists():
+                  picture = Image.open(file).convert("RGB"); picture.thumbnail((900, 900)); data = io.BytesIO(); picture.save(data, "JPEG", quality=45)
+                  text = base64.b64encode(data.getvalue()).decode()
+                  print("PICTURE", name)
+                  for i in range(0, len(text), 3000): print("P:" + text[i:i + 3000])
+          PY
+          uv run --no-project --python 3.12 --with pillow python small.py || true
       - name: Result
         if: always()
-        shell: bash
         run: |
-          echo "${{ runner.os }}, $("$HOME/.local/bin/chrome-agent" --version), ${{ job.status }}, $(grep -ao "NOTEBOOK LAUNCH.*" "$HOME/out/notebook.txt" || echo "notebook launch: no result")" | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Keep the output
-        if: always()
-        uses: actions/upload-artifact@v7.0.2
-        with: {name: windows, path: ~/out}
+          echo "${{ matrix.os }}"; { echo "${{ matrix.os }}"; grep -E "^STATE|^COVERED" out/log.txt; } | tee -a "$GITHUB_STEP_SUMMARY" || true
