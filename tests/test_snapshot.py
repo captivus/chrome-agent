@@ -437,3 +437,25 @@ async def test_tab_order_survives_save_and_restore(tmp_path, monkeypatch, key, s
                 assert urls[await resolve_page_target(cdp, str(n), None)].endswith(name)
     finally:
         await asyncio.to_thread(registry.stop, instance_name="ordered-01")
+
+
+def test_parse_procargs2_splits_argv_and_environ():
+    import sys
+    raw = (
+        (3).to_bytes(4, sys.byteorder)
+        + b"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome\0\0\0\0"
+        + b"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome\0"
+        + b"--remote-debugging-port=9222\0--user-data-dir=/tmp/x\0"
+        + b"TZ=UTC\0HOME=/home/u\0\0\0"
+    )
+    argv, environ = snapshot._parse_procargs2(raw)
+    assert argv == [
+        b"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        b"--remote-debugging-port=9222",
+        b"--user-data-dir=/tmp/x",
+    ]
+    assert environ == [b"TZ=UTC", b"HOME=/home/u"]
+
+
+def test_parse_procargs2_rejects_truncated_buffer():
+    assert snapshot._parse_procargs2(b"\x01") == ([], [])
