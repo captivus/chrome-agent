@@ -38,7 +38,7 @@ jobs:
         run: |
           curl -fsSLO https://raw.githubusercontent.com/captivus/chrome-agent/${{ github.sha }}/scripts/seconds-per-command.py
           uv run --no-project --python 3.12 python seconds-per-command.py 0.10.2 2>&1 | tee -a out/log.txt || true
-          uv tool install --force "git+https://github.com/captivus/chrome-agent@78c37e0550930f6d0455bf4922af04f06faaee69"
+          uv tool install --force "git+https://github.com/captivus/chrome-agent@5dd2ab365959ecbb542d0e765f44349876b310ab"
           uv run --no-project --python 3.12 python seconds-per-command.py fixed 2>&1 | tee -a out/log.txt || true
       - name: Result
         if: always()
