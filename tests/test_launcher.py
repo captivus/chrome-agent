@@ -294,3 +294,32 @@ async def test_default_launch_is_silent_whatever_follows(tmp_path, monkeypatch):
     finally:
         os.kill(result.pid, signal.SIGTERM)
         await asyncio.sleep(0.5)
+
+
+@pytest.mark.parametrize("answers_after, version", [(3, "Chrome/1"), (10**6, "unknown")])
+@pytest.mark.asyncio
+async def test_a_slow_start_is_waited_for_but_never_ended(tmp_path, monkeypatch, answers_after, version):
+    """The port is open before Chrome answers: the launch waits for the answer, and goes on without one in the end."""
+    import asyncio
+
+    from chrome_agent import launcher, registry
+
+    real, asked = launcher.check_cdp_port, []
+
+    def slow(*, port):
+        asked.append(port)
+        status = real(port=port)
+        if status.listening:
+            status.browser_version = "Chrome/1" if len(asked) > answers_after else None
+        return status
+
+    loop = asyncio.get_running_loop()
+    clock = loop.time
+    monkeypatch.setattr(launcher, "check_cdp_port", slow)
+    monkeypatch.setattr(loop, "time", lambda: clock() + 4.0 * len(asked))  # every look takes four seconds
+    info = await launcher.launch_browser(headless=True, pin_to_desktop=False, registry_path=str(tmp_path / "r.json"))
+    monkeypatch.undo()
+    try:
+        assert info.browser_version == version
+    finally:
+        await asyncio.to_thread(registry.stop, info.name, registry_path=str(tmp_path / "r.json"))

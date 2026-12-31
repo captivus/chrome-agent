@@ -1380,15 +1380,15 @@ def _run_snapshots(args: list[str]) -> None:
         sys.exit(1)
 
 
-def _params_as_typed() -> dict | None:
-    """The JSON object on this command's own command line, or None.
+def _params_as_typed(method: str) -> dict | None:
+    """The JSON object after ``method`` on this command's own command line, or None.
 
     Windows gives a program one string, which it cuts into arguments itself, and there a double quote only holds
     words together. PowerShell 5 hands over '{"expression": "1 + 1"}' without protecting its quotes, so the argument
     arrives in pieces and without them; the string still has it whole.
     """
     from .windows import own_command_line
-    return _object_in(own_command_line())
+    return _object_in(own_command_line().partition(method)[2])
 
 
 def _object_in(line: str) -> dict | None:
@@ -1452,7 +1452,7 @@ async def _run_cdp_one_shot(
         try:
             params = json.loads(params_str)
         except json.JSONDecodeError as exc:
-            params = _params_as_typed() if sys.platform == "win32" else None
+            params = _params_as_typed(method) if sys.platform == "win32" else None
             if params is None:
                 print(f"Error: invalid JSON parameters: {exc}", file=sys.stderr)
                 sys.exit(1)

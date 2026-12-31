@@ -455,9 +455,11 @@ async def launch_browser(
             status = check_cdp_port(port=port)
             if status.listening:
                 refuse_another_browser()
-                # A slow start: the port is open, but nothing answers yet. Waited for a while, as the next command would fail.
-                listening_since = listening_since or asyncio.get_event_loop().time()
-                if status.browser_version or asyncio.get_event_loop().time() - listening_since > 15.0:
+                # A slow start: the port is open, but nothing answers yet. Waited for a while, as the next command
+                # would fail, but never into the timeout below: a browser that listens has started.
+                now = asyncio.get_event_loop().time()
+                listening_since = listening_since or now
+                if status.browser_version or now - listening_since > 10.0 or now > deadline - 5.0:
                     break
             await asyncio.sleep(0.2)
         else:
