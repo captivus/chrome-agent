@@ -48,7 +48,7 @@ jobs:
           tail -5 ~/out/jupyter.log
       - name: 5 install chrome-agent
         if: always()
-        run: uv tool install chrome-agent
+        run: uv tool install --refresh chrome-agent
       - name: 5 check chrome-agent in a new terminal
         if: always()
         run: which chrome-agent; chrome-agent --version
@@ -153,7 +153,7 @@ jobs:
         run: |
           iex $env:NEWTERM
           $ErrorActionPreference = 'Continue'
-          uv tool install chrome-agent
+          uv tool install --refresh chrome-agent
       - name: 5 check chrome-agent in a new terminal
         if: always()
         run: |
@@ -201,6 +201,7 @@ jobs:
           chrome-agent guide | Select-Object -First 3
           chrome-agent web-agents-01 Page.navigate '{"url":"https://agentsfortheweb.com"}'; Start-Sleep 5
           chrome-agent web-agents-01 Runtime.evaluate '{"expression":"document.title","returnByValue":true}'
+          chrome-agent web-agents-01 Runtime.evaluate '{\"expression\":\"(document.body.innerText.match(/starting [A-Z][a-z]+, January [0-9]+/)||[0])[0]\",\"returnByValue\":true}'
       - name: 8 the same from Git Bash
         if: always()
         timeout-minutes: 3
