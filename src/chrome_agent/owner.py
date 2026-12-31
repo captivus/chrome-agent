@@ -153,6 +153,16 @@ def is_agent_session() -> bool:
     )
 
 
+def has_terminal() -> bool:
+    """Whether a terminal controls this command: somebody typed it, or a script they started in one. A service, cron
+    and a detached script have none."""
+    try:
+        os.close(os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY))
+        return True
+    except OSError:
+        return False
+
+
 def _exited(pid: int | str) -> bool:
     """Whether a process has exited but not been reaped (a zombie): its
     session is over even though its PID still answers."""

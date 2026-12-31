@@ -310,7 +310,8 @@ def _print_static_usage() -> None:
     print("Display and lifetime (see `chrome-agent guide`):")
     print("  Launched from an agent session (Claude Code, Codex), a browser goes on a virtual X")
     print("  display chrome-agent manages, and is stopped when that session ends. From your own")
-    print("  terminal it goes on your desktop and runs until stopped. --display and --keep override;")
+    print("  terminal it goes on your desktop and runs until stopped. A service, cron or a detached")
+    print("  script has no terminal: virtual display, runs until stopped. --display and --keep override;")
     print("  CHROME_AGENT_DISPLAY=virtual|desktop sets the default.")
     print()
     print("Sound: every browser starts with Chrome's audio output and input disabled (fake streams),")
@@ -332,12 +333,14 @@ def _default_display() -> str:
     ``CHROME_AGENT_DISPLAY`` wins when set. Otherwise a launch from an agent
     session goes on a managed virtual display, so it never lands on the
     user's screen and takes their focus; one from the user's own terminal
-    goes on their desktop, as it always has. An agent that already runs on a
+    goes on their desktop, as it always has. One that no terminal controls (a
+    service, cron, a detached script) was not typed by anybody, and goes on a
+    virtual display too: the user's services inherit their DISPLAY. An agent that already runs on a
     virtual display (``DISPLAY=:95`` with an Xvfb behind it) keeps using it,
     unless an older chrome-agent started it, open to every account.
     """
     from .desktop import virtual_display_server
-    from .owner import is_agent_session
+    from .owner import has_terminal, is_agent_session
 
     chosen = os.environ.get("CHROME_AGENT_DISPLAY", "").strip().lower()
     if chosen:
@@ -345,11 +348,15 @@ def _default_display() -> str:
             print(f"Error: CHROME_AGENT_DISPLAY must be virtual or desktop, not {chosen!r}", file=sys.stderr)
             sys.exit(1)
         return chosen
-    if not sys.platform.startswith("linux") or not is_agent_session():
+    if not sys.platform.startswith("linux"):
         return "desktop"
+    current = os.environ.get("DISPLAY")
+    if not is_agent_session():
+        if has_terminal() or (current and virtual_display_server(current)):
+            return "desktop"  # i.e. the inherited DISPLAY; a script may have started a virtual one for itself
+        return "virtual"
     from .virtual_display import is_open_to_others  # Linux only
 
-    current = os.environ.get("DISPLAY")
     if current and virtual_display_server(current) and not is_open_to_others(current):
         return "desktop"  # i.e. the inherited DISPLAY, already a virtual one
     return "virtual"
@@ -362,14 +369,14 @@ def _restore_display() -> str | None:
     The same rule as ``launch``: a restore made by an agent goes on a managed
     virtual display whatever display the snapshot was saved on -- restore is
     how agents get logged-in sessions back, so it must not put one on the
-    user's screen either. A person restoring from their own terminal gets
+    user's screen either, nor may a service. A person restoring from their own terminal gets
     the session back where it was saved, as documented.
     ``CHROME_AGENT_DISPLAY`` overrides both.
     """
-    from .owner import is_agent_session
+    from .owner import has_terminal, is_agent_session
 
     if os.environ.get("CHROME_AGENT_DISPLAY", "").strip() or (
-        sys.platform.startswith("linux") and is_agent_session()
+        sys.platform.startswith("linux") and (is_agent_session() or not has_terminal())
     ):
         return _default_display()
     return None

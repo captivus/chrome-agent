@@ -207,7 +207,13 @@ def test_default_display_follows_the_caller(monkeypatch):
 
     monkeypatch.setattr("chrome_agent.desktop.virtual_display_server", lambda d: None)
     monkeypatch.setattr("chrome_agent.owner.is_agent_session", lambda: False)
+    monkeypatch.setattr("chrome_agent.owner.has_terminal", lambda: True)
     assert cli._default_display() == "desktop"
+    monkeypatch.setattr("chrome_agent.owner.has_terminal", lambda: False)
+    assert cli._default_display() == "virtual"  # a service: nobody typed it
+    monkeypatch.setattr("chrome_agent.desktop.virtual_display_server", lambda d: ["Xvfb", d])
+    assert cli._default_display() == "desktop"  # a script on a virtual display of its own keeps it
+    monkeypatch.setattr("chrome_agent.desktop.virtual_display_server", lambda d: None)
     monkeypatch.setenv("CHROME_AGENT_DISPLAY", "virtual")
     assert cli._default_display() == "virtual"
 
@@ -288,6 +294,7 @@ def _as_caller(monkeypatch, owner):
     """Make the CLI see an agent session owned by ``owner`` (a record), or,
     with None, a person at their own terminal."""
     monkeypatch.setattr("chrome_agent.owner.is_agent_session", lambda: owner is not None)
+    monkeypatch.setattr("chrome_agent.owner.has_terminal", lambda: owner is None)
     monkeypatch.setattr("chrome_agent.owner.find_owner", lambda: owner)
 
 
@@ -458,6 +465,9 @@ def test_restore_display_default_follows_the_caller(monkeypatch):
     monkeypatch.setattr("chrome_agent.owner.is_agent_session", lambda: True)
     assert cli._restore_display() == "virtual"
     monkeypatch.setattr("chrome_agent.owner.is_agent_session", lambda: False)
+    monkeypatch.setattr("chrome_agent.owner.has_terminal", lambda: False)
+    assert cli._restore_display() == "virtual"
+    monkeypatch.setattr("chrome_agent.owner.has_terminal", lambda: True)
     assert cli._restore_display() is None  # where it was saved
     monkeypatch.setenv("CHROME_AGENT_DISPLAY", "virtual")
     assert cli._restore_display() == "virtual"
@@ -857,3 +867,34 @@ def test_our_own_browser_that_hides_its_network_is_kept(tmp_path):
         if child.poll() is None:
             child.kill()
         child.communicate(timeout=5)
+
+
+def _systemd_user() -> bool:
+    return shutil.which("systemd-run") is not None and subprocess.run(
+        ["systemctl", "--user", "show-environment"], capture_output=True).returncode == 0
+
+
+@pytest.mark.skipif(not _systemd_user(), reason="needs a systemd user manager")
+@pytest.mark.parametrize("terminal", [False, True])
+def test_a_service_stays_off_the_desktop_and_a_terminal_does_not(tmp_path, display_dir, stand_in_desktop, terminal):
+    """A user service inherits the DISPLAY of the desktop. Launched there, by nobody, a browser goes on a virtual
+    display; the same command under a terminal opens on the desktop. A service has no agent above it, so this is
+    the real command, asked in full."""
+    command = [os.path.join(os.path.dirname(sys.executable), "chrome-agent"), "launch"]
+    if terminal:
+        command = ["script", "-qec", " ".join(command), "/dev/null"]
+    settings = {"DISPLAY": stand_in_desktop, "CHROME_AGENT_DIR": tmp_path / "state",
+                "CHROME_AGENT_DISPLAY_DIR": display_dir, "PATH": os.environ["PATH"]}
+    # KillMode: the browser outlives the command, as from a real detached script.
+    subprocess.run(["systemd-run", "--user", "--wait", "--collect", "--quiet", "-p", "KillMode=process",
+                    "-p", f"WorkingDirectory={tmp_path}", *(f"--setenv={k}={v}" for k, v in settings.items()), *command],
+                   check=True, timeout=90)
+    path = str(tmp_path / "state" / "registry.json")
+    with open(path) as f:
+        (name, entry), = json.load(f).items()
+    try:
+        assert (entry["display"] == stand_in_desktop) == terminal
+        assert _visible_windows(stand_in_desktop, entry["pid"]) == (1 if terminal else 0)
+        assert not entry.get("owner")
+    finally:
+        stop(instance_name=name, registry_path=path)
