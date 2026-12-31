@@ -32,22 +32,15 @@ jobs:
         run: |
           mkdir -p out; curl -fsSLO https://raw.githubusercontent.com/captivus/chrome-agent/${{ github.sha }}/scripts/covered-window.py
           uv run --no-project --python 3.12 --with pillow python covered-window.py out 2>&1 | tee out/log.txt || true
-      - name: Two pictures, as text
+      - name: Seconds for one command, released and fixed
         if: always()
+        timeout-minutes: 6
         run: |
-          cat > small.py <<'PY'
-          import base64, io, pathlib
-          from PIL import Image
-          for name in ("2-covered", "4-after-bringToFront"):
-              file = pathlib.Path("out", name + ".png")
-              if file.exists():
-                  picture = Image.open(file).convert("RGB"); picture.thumbnail((900, 900)); data = io.BytesIO(); picture.save(data, "JPEG", quality=45)
-                  text = base64.b64encode(data.getvalue()).decode()
-                  print("PICTURE", name)
-                  for i in range(0, len(text), 3000): print("P:" + text[i:i + 3000])
-          PY
-          uv run --no-project --python 3.12 --with pillow python small.py || true
+          curl -fsSLO https://raw.githubusercontent.com/captivus/chrome-agent/${{ github.sha }}/scripts/seconds-per-command.py
+          uv run --no-project --python 3.12 python seconds-per-command.py 0.10.2 2>&1 | tee -a out/log.txt || true
+          uv tool install --force "git+https://github.com/captivus/chrome-agent@78c37e0550930f6d0455bf4922af04f06faaee69"
+          uv run --no-project --python 3.12 python seconds-per-command.py fixed 2>&1 | tee -a out/log.txt || true
       - name: Result
         if: always()
         run: |
-          echo "${{ matrix.os }}"; { echo "${{ matrix.os }}"; grep -E "^STATE|^COVERED" out/log.txt; } | tee -a "$GITHUB_STEP_SUMMARY" || true
+          echo "${{ matrix.os }}"; { echo "${{ matrix.os }}"; grep -E "^STATE|^COVERED|^SPEED" out/log.txt; } | tee -a "$GITHUB_STEP_SUMMARY" || true
