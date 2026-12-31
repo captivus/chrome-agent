@@ -1380,6 +1380,29 @@ def _run_snapshots(args: list[str]) -> None:
         sys.exit(1)
 
 
+def _params_as_typed() -> dict | None:
+    """The JSON object on this command's own command line, or None.
+
+    Windows gives a program one string, which it cuts into arguments itself, and there a double quote only holds
+    words together. PowerShell 5 hands over '{"expression": "1 + 1"}' without protecting its quotes, so the argument
+    arrives in pieces and without them; the string still has it whole.
+    """
+    from .windows import own_command_line
+    return _object_in(own_command_line())
+
+
+def _object_in(line: str) -> dict | None:
+    text = line[line.find("{"):line.rfind("}") + 1]
+    for candidate in (text, text.replace('\\"', '"')):  # with the backslashes that people add for PowerShell
+        try:
+            found = json.loads(candidate)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(found, dict):
+            return found
+    return None
+
+
 async def _run_cdp_one_shot(
     instance_name: str | None,
     method: str,
@@ -1429,11 +1452,10 @@ async def _run_cdp_one_shot(
         try:
             params = json.loads(params_str)
         except json.JSONDecodeError as exc:
-            print(f"Error: invalid JSON parameters: {exc}", file=sys.stderr)
-            if sys.platform == "win32" and '"' not in params_str:
-                print("The double quotes were lost on the way: Windows PowerShell 5 takes them out. Put a backslash "
-                      """before each one, as in '{\\"expression\\": \\"document.title\\"}'""", file=sys.stderr)
-            sys.exit(1)
+            params = _params_as_typed() if sys.platform == "win32" else None
+            if params is None:
+                print(f"Error: invalid JSON parameters: {exc}", file=sys.stderr)
+                sys.exit(1)
         if not isinstance(params, dict):
             print("Error: parameters must be a JSON object", file=sys.stderr)
             sys.exit(1)

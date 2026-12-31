@@ -20,6 +20,8 @@ _k32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWO
 _k32.GetProcessTimes.argtypes = (wintypes.HANDLE,) + (ctypes.POINTER(wintypes.FILETIME),) * 4
 _k32.K32EnumProcesses.argtypes = (ctypes.POINTER(wintypes.DWORD), wintypes.DWORD, ctypes.POINTER(wintypes.DWORD))
 _k32.GetConsoleMode.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+_k32.GetCommandLineW.argtypes = ()
+_k32.GetCommandLineW.restype = wintypes.LPCWSTR
 _k32.LocalFree.argtypes = (ctypes.c_void_p,)
 _ntdll.NtQueryInformationProcess.argtypes = (
     wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.ULONG, ctypes.POINTER(wintypes.ULONG))
@@ -109,6 +111,11 @@ def command_line(pid: int) -> list[str]:
         return args[:count.value]
     finally:
         _k32.LocalFree(args)
+
+
+def own_command_line() -> str:
+    """The string this program was started with, before it was cut into arguments."""
+    return _k32.GetCommandLineW() or ""
 
 
 def tcp_listeners() -> list[tuple[int, int]]:

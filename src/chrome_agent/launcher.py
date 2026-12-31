@@ -437,7 +437,7 @@ async def launch_browser(
                 )
 
         deadline = asyncio.get_event_loop().time() + 30.0
-        status = None
+        status = listening_since = None
         while asyncio.get_event_loop().time() < deadline:
             # Check if process died
             if process.poll() is not None:
@@ -455,7 +455,10 @@ async def launch_browser(
             status = check_cdp_port(port=port)
             if status.listening:
                 refuse_another_browser()
-                break
+                # A slow start: the port is open, but nothing answers yet. Waited for a while, as the next command would fail.
+                listening_since = listening_since or asyncio.get_event_loop().time()
+                if status.browser_version or asyncio.get_event_loop().time() - listening_since > 15.0:
+                    break
             await asyncio.sleep(0.2)
         else:
             # Timeout -- kill the process and fail

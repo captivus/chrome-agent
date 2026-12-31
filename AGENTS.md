@@ -53,7 +53,7 @@ chrome-agent mysite-01 Input.dispatchMouseEvent '{"type":"mouseReleased","x":400
 chrome-agent mysite-01 Runtime.evaluate '{"expression":"document.querySelector(\"#result\").textContent","returnByValue":true}'
 ```
 
-**On macOS and Windows** there is no virtual display and no owner: your browser opens on the user's screen, so say so, and stop it when you are done. In Windows PowerShell 5 write each double quote of a JSON argument as `\"` (`'{\"expression\": \"document.title\"}'`); Git Bash needs no change.
+**On macOS and Windows** there is no virtual display and no owner: your browser opens on the user's screen, so say so, and stop it when you are done.
 
 **A browser on the virtual display has no window focus** (`document.hasFocus()` is false), so `Input.dispatchKeyEvent` keys go nowhere: the field stays empty and a button that waits for input stays disabled, with no error. Before typing with real keys, send `Page.bringToFront` and `Emulation.setFocusEmulationEnabled '{"enabled":true}'` (in the same connection that types), then check `document.hasFocus()`. Found 2026-11-29 on a sign-in code page; do not fall back to submitting the form by script, which a site may reject.
 

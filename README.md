@@ -573,11 +573,7 @@ Monitor is specific to Claude Code. Agents on other harnesses can still be event
 
 Launching, `status`, one-shot commands, `attach`, `human click` and `stop` are tried on both with every change, with a real window ([`scripts/try-installed.py`](https://github.com/captivus/chrome-agent/blob/main/scripts/try-installed.py)). What needs Linux: virtual displays, workspaces, and owners, so an agent's browser opens on your screen there and runs until it is stopped. `save` and `restore` read the browser's process on macOS too; on Windows they have not been tried.
 
-On Windows, the state folder is `.local\state\chrome-agent` in your home folder. Windows PowerShell 5 takes the double quotes out of what it hands to a program, so there each one in a JSON argument needs a backslash; PowerShell 7.3, Git Bash and WSL need none:
-
-```powershell
-chrome-agent mysite-01 Runtime.evaluate '{\"expression\": \"document.title\"}'
-```
+On Windows, the state folder is `.local\state\chrome-agent` in your home folder. JSON arguments are written as everywhere else, in PowerShell and in Git Bash.
 
 ## Releasing (maintainer)
 

@@ -109,8 +109,11 @@ def main():
     check("an agent's launch opens a window on the desktop", code == 0 and '"desktop"' in out)
     run("stop", "web-agents-03")
     code, _, err = run(name, "Runtime.evaluate", "{expression:1}")
-    check("bad JSON is named, with the cause on Windows",
-          code != 0 and "invalid JSON" in err and (sys.platform != "win32" or "PowerShell" in err))
+    check("bad JSON is named", code != 0 and "invalid JSON" in err)
+    if sys.platform == "win32":
+        typed = f'chrome-agent {name} Runtime.evaluate {{"expression":"`a b` + 1","returnByValue":true}}'  # as PowerShell 5 hands it over
+        print(typed)
+        check("JSON is read as typed, whatever became of its quotes", b"a b1" in subprocess.run(typed, capture_output=True).stdout)
 
     run("stop", name)
     check("stop ends that browser", answers(PORT) is None)

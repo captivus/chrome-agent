@@ -59,10 +59,13 @@ jobs:
           cd $HOME
           chrome-agent launch --port 9222 -- "data:text/html,<title>Try</title>"
           $name = (Split-Path $HOME -Leaf).ToLower() + '-01'
-          chrome-agent $name Runtime.evaluate '{"expression":"document.title","returnByValue":true}'
-          $answer = chrome-agent $name Runtime.evaluate '{\"expression\": \"document.title\", \"returnByValue\": true}' | Out-String
+          $answer = @(
+            chrome-agent $name Runtime.evaluate '{"expression":"`plain ${document.title}`","returnByValue":true}'
+            chrome-agent $name Runtime.evaluate '{\"expression\":\"`with backslashes ${document.title}`\",\"returnByValue\":true}'
+            chrome-agent $name Runtime.evaluate '{ "expression": "`with spaces ${document.title}`", "returnByValue": true }'
+          ) | Out-String
           $answer
           chrome-agent guide | Select-Object -First 3
           chrome-agent stop $name
-          if ($answer -notmatch 'Try') { exit 1 }
+          foreach ($part in 'plain', 'with backslashes', 'with spaces') { if ($answer -notmatch "$part .*Try") { "FAILED  $part"; exit 1 } }
           exit 0

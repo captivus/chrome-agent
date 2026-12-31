@@ -1025,3 +1025,23 @@ def test_protocol_cache_is_skipped_without_a_version(monkeypatch):
     from chrome_agent import cli
 
     assert cli._protocol_cache_path(browser_version="", kind="commands") is None
+
+
+@pytest.mark.parametrize("line, value", [
+    ('chrome-agent x-01 Runtime.evaluate {"expression":"1 + 1"}', "1 + 1"),
+    (r'"C:\\bin\\chrome-agent.exe" x-01 Runtime.evaluate "{ "expression": "a b" }" --target 2', "a b"),
+    (r'chrome-agent x-01 Runtime.evaluate {\"expression\":\"1 + 1\"}', "1 + 1"),
+    (r'chrome-agent x-01 Runtime.evaluate {"expression":"say(\"hi\")"}', 'say("hi")'),
+])
+def test_json_is_found_on_a_windows_command_line(line, value):
+    """As PowerShell 5 hands it over: the quotes are there, but the cutting into arguments loses them."""
+    from chrome_agent.cli import _object_in
+
+    assert _object_in(line) == {"expression": value}
+
+
+def test_no_json_on_a_windows_command_line():
+    from chrome_agent.cli import _object_in
+
+    assert _object_in("chrome-agent x-01 Runtime.evaluate {expression:1}") is None
+    assert _object_in("chrome-agent x-01 Page.enable") is None
