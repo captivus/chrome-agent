@@ -206,7 +206,7 @@ def _save_registry(registry: dict, registry_path: str) -> None:
         with os.fdopen(fd, "w") as f:
             json.dump(registry, f, indent=2)
         os.chmod(tmp_path, 0o664)
-        os.rename(tmp_path, registry_path)
+        os.replace(tmp_path, registry_path)
     except BaseException:
         try:
             os.unlink(tmp_path)
