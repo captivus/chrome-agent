@@ -78,13 +78,25 @@ def test_a_process_is_told_from_one_that_ended(server):
     assert processes.has_ended(pid) or not utils.process_is_running(pid)
 
 
-@pytest.mark.skipif(hasattr(os, "getuid") and os.getuid() == 0, reason="root owns every process")
+SYSTEM = 4 if sys.platform == "win32" else 1
+
+
 def test_a_process_of_the_system_is_not_ours():
     """A recorded pid can be a service's after a restart: such an entry must not count as our running browser."""
-    system = 4 if sys.platform == "win32" else 1
-    assert utils.process_is_running(system)
-    assert not utils.process_is_ours(system) and not utils.process_is_ours(system, "a recorded time")
-    assert not utils.runs_beside_us(system)
+    assert utils.process_is_running(SYSTEM)
+    assert not utils.process_is_ours(SYSTEM, "a recorded time")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows")
+def test_a_process_that_windows_hides_from_us_is_not_ours(monkeypatch):
+    """As for an ordinary account; the tests may run as an administrator, who may look at every process."""
+    from chrome_agent import windows
+
+    monkeypatch.setattr(windows._k32, "OpenProcess", lambda *args: None)
+    monkeypatch.setattr(windows.ctypes, "get_last_error", lambda: windows._ACCESS_DENIED)
+    assert utils.process_is_running(SYSTEM)
+    assert not utils.process_is_ours(SYSTEM) and not utils.process_is_ours(SYSTEM, "a recorded time")
+    assert not utils.runs_beside_us(SYSTEM)
 
 
 def test_an_unfinished_launch_is_ended():
