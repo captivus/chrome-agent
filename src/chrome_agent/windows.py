@@ -1,6 +1,11 @@
 """What chrome-agent asks Windows about processes and ports. Imported on Windows only."""
 
+import asyncio
 import ctypes
+import msvcrt
+import os
+import stat
+import threading
 from ctypes import wintypes
 
 _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -14,6 +19,7 @@ _k32.CloseHandle.argtypes = (wintypes.HANDLE,)
 _k32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
 _k32.GetProcessTimes.argtypes = (wintypes.HANDLE,) + (ctypes.POINTER(wintypes.FILETIME),) * 4
 _k32.K32EnumProcesses.argtypes = (ctypes.POINTER(wintypes.DWORD), wintypes.DWORD, ctypes.POINTER(wintypes.DWORD))
+_k32.GetConsoleMode.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
 _k32.LocalFree.argtypes = (ctypes.c_void_p,)
 _ntdll.NtQueryInformationProcess.argtypes = (
     wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.ULONG, ctypes.POINTER(wintypes.ULONG))
@@ -122,3 +128,34 @@ def tcp_listeners() -> list[tuple[int, int]]:
         if row.address in (0, 0x0100007F):
             found.append((row.pid, port))
     return found
+
+
+def feed_stdin(reader: asyncio.StreamReader) -> None:
+    """Give ``reader`` what comes in on this process's input, up to its end.
+
+    By a thread, as asyncio can wait there only for pipes that were made for it, and neither for the one a
+    parent process gives us nor for a console. NUL is no input at all, not an end of it: a watcher started
+    without one goes on, as on Linux.
+    """
+    loop = asyncio.get_running_loop()
+    if stat.S_ISCHR(os.fstat(0).st_mode) and not _is_console(0):
+        return
+
+    def read() -> None:
+        while True:
+            try:
+                data = os.read(0, 4096)  # not sys.stdin: its lock, held here, would break the end of the program
+            except OSError:
+                data = b""
+            try:
+                loop.call_soon_threadsafe(*((reader.feed_data, data) if data else (reader.feed_eof,)))
+            except RuntimeError:
+                return  # the loop has closed
+            if not data:
+                return
+
+    threading.Thread(target=read, daemon=True).start()
+
+
+def _is_console(fd: int) -> bool:
+    return bool(_k32.GetConsoleMode(msvcrt.get_osfhandle(fd), ctypes.byref(wintypes.DWORD())))

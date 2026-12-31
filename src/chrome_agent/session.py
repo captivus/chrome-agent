@@ -15,6 +15,7 @@ import sys
 
 from .cdp_client import CDPClient, get_ws_url
 from .errors import CDPError, EndConnection
+from .processes import connect_stdin
 
 # Matches valid CDP method format: Domain.method
 _METHOD_RE = re.compile(r"^[A-Z][a-zA-Z0-9]*\.[a-zA-Z]+$")
@@ -107,9 +108,7 @@ async def run_session(
 
     # Phase 6: Set up stdin reader
     if input_stream is None:
-        reader = asyncio.StreamReader()
-        protocol = asyncio.StreamReaderProtocol(reader)
-        await loop.connect_read_pipe(lambda: protocol, sys.stdin)
+        reader = await connect_stdin()
     else:
         reader = input_stream
 

@@ -17,6 +17,7 @@ import warnings
 from .cdp_client import CDPClient, get_ws_url
 from .errors import CDPError, NoPageError, EndConnection
 from .instance_status import TARGET_ID_LENGTH
+from .processes import connect_stdin
 from .registry import (
     InstanceInfo,
     InstanceNotFoundError,
@@ -409,10 +410,7 @@ async def run_attach(
         # Phase 8: Run stdin loop and connection monitor concurrently
 
         async def stdin_loop():
-            loop = asyncio.get_event_loop()
-            reader = asyncio.StreamReader()
-            protocol = asyncio.StreamReaderProtocol(reader)
-            await loop.connect_read_pipe(lambda: protocol, sys.stdin)
+            reader = await connect_stdin()
 
             try:
                 while not shutdown_event.is_set():

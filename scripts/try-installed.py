@@ -42,7 +42,7 @@ def answers(port):
 
 def title(name):
     code, out, _ = run(name, "Runtime.evaluate", '{"expression": "document.title", "returnByValue": true}')
-    return json.loads(out)["result"]["value"] if code == 0 else None
+    return json.loads(out)["result"]["value"].lstrip("\U0001F916 ") if code == 0 else None  # without the robot of the label
 
 
 def main():
@@ -65,14 +65,14 @@ def main():
     second = "web-agents-02"
     check("a launch without a port takes a free one", code == 0 and second in out and answers(PORT + 1) is not None)
 
-    check("a page's title is read", title(name) == "Try")
+    check("a page's title is read", title(name) == f"{name} — Try")
     for kind in ("mousePressed", "mouseReleased"):
         run(name, "Input.dispatchMouseEvent",
             json.dumps({"type": kind, "x": 200, "y": 200, "button": "left", "clickCount": 1}))
-    check("a real click lands", title(name) == "Clicked")
+    check("a real click lands", title(name) == f"{name} — Clicked")
     run(name, "Page.navigate", json.dumps({"url": PAGE}))
     run("human", name, "click", "200", "200")
-    check("a human click lands", title(name) == "Clicked")
+    check("a human click lands", title(name) == f"{name} — Clicked")
     code, out, _ = run(name, "Page.captureScreenshot", '{"format": "png"}')
     check("a screenshot is taken", code == 0 and len(json.loads(out)["data"]) > 1000)
 
@@ -87,6 +87,12 @@ def main():
         run(name, "Page.navigate", json.dumps({"url": PAGE}))
         time.sleep(3)
         check("attach streams an event", b"loadEventFired" in log.read_bytes() and watcher.poll() is None)
+        watcher.stdin.write(b"+Page.frameNavigated\n")
+        watcher.stdin.flush()
+        time.sleep(1)
+        run(name, "Page.navigate", json.dumps({"url": PAGE}))
+        time.sleep(2)
+        check("attach takes one more event while it runs", b"frameNavigated" in log.read_bytes())
         watcher.stdin.close()
         try:
             watcher.wait(timeout=10)
@@ -94,15 +100,25 @@ def main():
             watcher.kill()
             check("attach ends when its input closes", False)
         print(log.read_text(encoding="utf-8")[:800], flush=True)
+    watcher = subprocess.Popen(["chrome-agent", "attach", name, "+Page.loadEventFired"], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL)
+    time.sleep(6)
+    check("attach without an input goes on", watcher.poll() is None)
 
-    code, _, err = run("launch", env={"CLAUDECODE": "1"})
-    check("an agent's launch is told what to do without a virtual display", code != 0 and "--display desktop" in err)
+    code, out, _ = run("launch", env={"CLAUDECODE": "1"})
+    check("an agent's launch opens a window on the desktop", code == 0 and '"desktop"' in out)
+    run("stop", "web-agents-03")
     code, _, err = run(name, "Runtime.evaluate", "{expression:1}")
     check("bad JSON is named, with the cause on Windows",
           code != 0 and "invalid JSON" in err and (sys.platform != "win32" or "PowerShell" in err))
 
     run("stop", name)
     check("stop ends that browser", answers(PORT) is None)
+    try:
+        watcher.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        watcher.kill()
+        check("attach ends with its browser", False)
     check("and leaves the other one", answers(PORT + 1) is not None and title(second) is not None)
 
     # Somebody closes the window: the browser must leave the list by itself.

@@ -4,6 +4,7 @@ Linux answers through ``/proc``; macOS through ``ps``, ``sysctl`` and ``lsof``; 
 calls. Everything here answers "nothing found" ([] or None) where the system will not say.
 """
 
+import asyncio
 import os
 import subprocess
 import sys
@@ -203,3 +204,13 @@ def own_session() -> dict:
     if IS_WINDOWS:
         return {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP}
     return {"start_new_session": True}
+
+
+async def connect_stdin() -> asyncio.StreamReader:
+    """This process's input, to be read on the event loop."""
+    reader = asyncio.StreamReader()
+    if IS_WINDOWS:
+        windows.feed_stdin(reader)
+    else:
+        await asyncio.get_running_loop().connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin)
+    return reader
