@@ -1,46 +1,17 @@
-# On this branch only: does a click reach a Chrome window that another window covers, on a Mac and on Windows?
-# Started by hand. It reports: the run ends green, and the log says what happened in each state.
+# On this branch only: how long a small Python web server takes to answer on a Mac. Started by hand; it reports and ends green.
 name: Setup from PyPI
 on:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  covered:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+  server:
+    runs-on: macos-latest
+    timeout-minutes: 12
     continue-on-error: true
-    defaults:
-      run:
-        shell: bash
-    env:
-      PYTHONUTF8: "1"
     steps:
-      - name: Install uv and chrome-agent
+      - name: Start a server again and again
         run: |
-          if [ "$RUNNER_OS" = Windows ]; then powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
-          else curl -LsSf https://astral.sh/uv/install.sh | sh; fi
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          "$HOME/.local/bin/uv" tool install chrome-agent==0.10.2
-      - name: Covered window
-        if: always()
-        timeout-minutes: 8
-        run: |
-          mkdir -p out; curl -fsSLO https://raw.githubusercontent.com/captivus/chrome-agent/${{ github.sha }}/scripts/covered-window.py
-          uv run --no-project --python 3.12 --with pillow python covered-window.py out 2>&1 | tee out/log.txt || true
-      - name: Seconds for one command, released and fixed
-        if: always()
-        timeout-minutes: 6
-        run: |
-          curl -fsSLO https://raw.githubusercontent.com/captivus/chrome-agent/${{ github.sha }}/scripts/seconds-per-command.py
-          uv run --no-project --python 3.12 python seconds-per-command.py 0.10.2 2>&1 | tee -a out/log.txt || true
-          uv tool install --force "git+https://github.com/captivus/chrome-agent@5dd2ab365959ecbb542d0e765f44349876b310ab"
-          uv run --no-project --python 3.12 python seconds-per-command.py fixed 2>&1 | tee -a out/log.txt || true
-      - name: Result
-        if: always()
-        run: |
-          echo "${{ matrix.os }}"; { echo "${{ matrix.os }}"; grep -E "^STATE|^COVERED|^SPEED" out/log.txt; } | tee -a "$GITHUB_STEP_SUMMARY" || true
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          curl -fsSLO https://raw.githubusercontent.com/captivus/chrome-agent/${{ github.sha }}/scripts/server-start.py
+          "$HOME/.local/bin/uv" run --no-project --python 3.12 python server-start.py 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || true
