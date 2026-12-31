@@ -78,6 +78,15 @@ def test_a_process_is_told_from_one_that_ended(server):
     assert processes.has_ended(pid) or not utils.process_is_running(pid)
 
 
+@pytest.mark.skipif(hasattr(os, "getuid") and os.getuid() == 0, reason="root owns every process")
+def test_a_process_of_the_system_is_not_ours():
+    """A recorded pid can be a service's after a restart: such an entry must not count as our running browser."""
+    system = 4 if sys.platform == "win32" else 1
+    assert utils.process_is_running(system)
+    assert not utils.process_is_ours(system) and not utils.process_is_ours(system, "a recorded time")
+    assert not utils.runs_beside_us(system)
+
+
 def test_an_unfinished_launch_is_ended():
     from chrome_agent.startup_guard import StartupGuard
 

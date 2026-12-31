@@ -29,6 +29,7 @@ from . import processes
 from .state_dir import STATE_DIR
 from .utils import (
     GONE,
+    IS_WINDOWS,
     on_another_network,
     process_is_ours,
     release_lock,
@@ -312,16 +313,17 @@ def _port_is_listening(port: int) -> bool:
     listeners = _listening_sockets()
     if listeners is not None:
         return any(lport == port and addr in _IPV4_LOCAL + _IPV6_LOCAL for addr, lport, _ in listeners)
+    if IS_WINDOWS:  # it lists them; binding would also fail for a while after a browser has closed
+        return _is_served(port)
     # No /proc (macOS): an address that is listened on cannot be bound. The
     # wildcards are tried too, as BSD lets 127.0.0.1 be bound beside a 0.0.0.0
     # listener. SO_REUSEADDR so that a port with only closed connections
-    # (TIME_WAIT) is free; on Windows it would mean "share the port" instead.
+    # (TIME_WAIT) is free.
     for family, host in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET, "0.0.0.0"),
                          (socket.AF_INET6, "::1"), (socket.AF_INET6, "::")):
         try:
             with socket.socket(family, socket.SOCK_STREAM) as sock:
-                if os.name == "posix":
-                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 if family == socket.AF_INET6:
                     sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
                 sock.bind((host, port))
@@ -418,14 +420,17 @@ def port_listener_profile(port: int) -> str | None:
     treat None as "unknown", never as "someone else's".
     """
     needle = f"--remote-debugging-port={port}"
+    profiles: dict[str, str] = {}
 
     def names_the_port(pid: str) -> bool:
         tokens = processes.tokens(pid)
-        return needle in tokens and not any(t.startswith("--type=") for t in tokens)
+        if needle not in tokens or any(t.startswith("--type=") for t in tokens):
+            return False
+        profiles[pid] = next((t.split("=", 1)[1] for t in tokens if t.startswith("--user-data-dir=")), "")
+        return True
 
     for pid in _port_holders(port, names_the_port):
-        tokens = processes.tokens(pid)
-        return next((t.split("=", 1)[1] for t in tokens if t.startswith("--user-data-dir=")), "")
+        return profiles[pid]
     return None
 
 
@@ -571,7 +576,19 @@ def port_is_taken(port: int) -> bool:
     A firewall that keeps accounts apart refuses the connection, which looks
     like a free port. ``/proc/net/tcp`` lists every account's listeners.
     """
-    return _port_is_listening(port) or _is_served(port)
+    return _port_is_listening(port) or _is_served(port) or (IS_WINDOWS and _is_reserved(port))
+
+
+def _is_reserved(port: int) -> bool:
+    """Whether Windows keeps ``port`` for itself (Hyper-V and WSL set ranges aside): nobody listens, and nobody may."""
+    try:
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", port))
+    except PermissionError:
+        return True
+    except OSError:
+        pass
+    return False
 
 
 def allocate_port(registry: dict, reserved: set[int] | None = None) -> int:

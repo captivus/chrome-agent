@@ -33,6 +33,7 @@ from ..registry import _resolve_path, lookup
 from ..state_dir import STATE_DIR
 from . import motion
 from .keys import MODIFIER_BITS, named_key, vk_for_code
+from ..utils import while_in_use
 
 
 class HumanError(Exception):
@@ -97,7 +98,7 @@ def save_pointer(instance: str, user_data_dir: str, pos: tuple[float, float],
     try:
         with os.fdopen(fd, "w") as f:
             json.dump(data, f)
-        os.replace(tmp, path)
+        while_in_use(lambda: os.replace(tmp, path))
     except BaseException:
         try:
             os.unlink(tmp)

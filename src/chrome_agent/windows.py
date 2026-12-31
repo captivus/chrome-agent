@@ -42,11 +42,13 @@ class _TcpRow(ctypes.Structure):
     _fields_ = [(name, wintypes.DWORD) for name in ("state", "address", "port", "remote", "remote_port", "pid")]
 
 
-def pid_exists(pid: int) -> bool:
-    """Whether a process runs. One that ended still opens while somebody holds a handle on it, so its exit code is asked."""
+def running(pid: int) -> bool | None:
+    """Whether a process runs; None for one that does, but that we may not even look at: a service, or another account's.
+
+    One that ended still opens while somebody holds a handle on it, so its exit code is asked."""
     handle = _k32.OpenProcess(_QUERY, False, pid)
     if not handle:
-        return ctypes.get_last_error() == _ACCESS_DENIED
+        return None if ctypes.get_last_error() == _ACCESS_DENIED else False
     try:
         code = wintypes.DWORD()
         return not _k32.GetExitCodeProcess(handle, ctypes.byref(code)) or code.value == _STILL_ACTIVE
@@ -138,7 +140,10 @@ def feed_stdin(reader: asyncio.StreamReader) -> None:
     without one goes on, as on Linux.
     """
     loop = asyncio.get_running_loop()
-    if stat.S_ISCHR(os.fstat(0).st_mode) and not _is_console(0):
+    try:
+        if stat.S_ISCHR(os.fstat(0).st_mode) and not _is_console(0):
+            return
+    except OSError:  # started without one, as by a program with no window
         return
 
     def read() -> None:

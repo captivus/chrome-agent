@@ -107,14 +107,7 @@ def fd_path(pid: int | str, fd: str) -> str | None:
     """The file behind a descriptor of a process (macOS)."""
     if IS_WINDOWS:
         return None
-    try:
-        out = subprocess.run(
-            ["lsof", "-a", "-w", "-p", str(pid), "-d", fd, "-Fn"],
-            capture_output=True, text=True, timeout=10,
-        ).stdout
-    except (OSError, subprocess.SubprocessError):
-        return None
-    for line in out.splitlines():
+    for line in _lsof("-p", str(pid), "-d", fd, "-Fn"):
         if line.startswith("n"):
             return line[1:]
     return None
@@ -136,6 +129,8 @@ def ppid(pid: int | str) -> str | None:
                 return f.read().rsplit(")", 1)[1].split()[1]
         except (OSError, IndexError):
             return None
+    if IS_WINDOWS:
+        return None
     try:
         out = subprocess.run(
             ["ps", "-o", "ppid=", "-p", str(pid)],
@@ -160,25 +155,24 @@ def tokens(pid: int | str) -> list[str]:
 def listening_pids(port: int) -> list[str]:
     """The processes listening on ``port`` at 127.0.0.1 or every IPv4 address. Not for Linux (registry.py reads /proc/net)."""
     if IS_WINDOWS:
-        return [str(pid) for pid, lport in windows.tcp_listeners() if lport == port]
-    # By full path too: /usr/sbin is not on every PATH.
-    for lsof in ("lsof", "/usr/sbin/lsof"):
+        return list(dict.fromkeys(str(pid) for pid, lport in windows.tcp_listeners() if lport == port))
+    found, pid = [], None
+    for line in _lsof("-nP", f"-i4TCP:{port}", "-sTCP:LISTEN", "-Fpn"):
+        if line.startswith("p"):
+            pid = line[1:]
+        elif line in (f"n127.0.0.1:{port}", f"n*:{port}") and pid and pid not in found:
+            found.append(pid)
+    return found
+
+
+def _lsof(*args: str) -> list[str]:
+    for lsof in ("lsof", "/usr/sbin/lsof"):  # /usr/sbin is not on every PATH
         try:
-            out = subprocess.run(
-                [lsof, "-nP", "-w", "-a", f"-i4TCP:{port}", "-sTCP:LISTEN", "-Fpn"],
-                capture_output=True, text=True, timeout=10,
-            ).stdout
+            return subprocess.run([lsof, "-a", "-w", *args], capture_output=True, text=True, timeout=10).stdout.splitlines()
         except FileNotFoundError:
             continue
         except (OSError, subprocess.SubprocessError):
-            return []
-        found, pid = [], None
-        for line in out.splitlines():
-            if line.startswith("p"):
-                pid = line[1:]
-            elif line in (f"n127.0.0.1:{port}", f"n*:{port}") and pid and pid not in found:
-                found.append(pid)
-        return found
+            break
     return []
 
 

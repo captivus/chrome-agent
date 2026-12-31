@@ -27,7 +27,7 @@ def process_is_running(pid: int) -> bool:
     Returns True on PermissionError (process exists but we can't signal it).
     """
     if IS_WINDOWS:  # signal 0 is Ctrl-C there, not a question
-        return windows.pid_exists(pid)
+        return windows.running(pid) is not False
     try:
         os.kill(pid, 0)
         return True
@@ -83,7 +83,7 @@ def process_is_ours(pid: int, expected_start: str | None = None) -> bool:
     never be treated as, or signalled as, our browser.
     """
     if IS_WINDOWS:
-        if not windows.pid_exists(pid):
+        if not windows.running(pid):  # None: not ours to look at, so not ours
             return False
     else:
         try:
@@ -158,10 +158,12 @@ def _take_windows_lock(fd: int, wait: bool) -> bool | None:
             os.lseek(fd, 0, os.SEEK_SET)
             msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
             return True
-        except OSError:
+        except PermissionError:
             if not wait:
                 return False
             time.sleep(0.02)
+        except OSError:
+            return None
 
 
 def release_lock(fd: int) -> None:

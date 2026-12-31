@@ -913,7 +913,6 @@ def _run_cleanup(args: list[str] | None = None) -> None:
     profiles that are missing from the registry (see unregistered.py).
     """
     from .launcher import cleanup_sessions
-    from .virtual_display import rearm_keepers
 
     args = args or []
     if args == ["--unregistered"]:
@@ -928,6 +927,9 @@ def _run_cleanup(args: list[str] | None = None) -> None:
         print(f"Cleaned up {len(removed)} stale instance(s): {', '.join(removed)}")
     else:
         print("No stale instances found")
+    if sys.platform == "win32":
+        return  # no virtual displays there
+    from .virtual_display import rearm_keepers
     rearmed = rearm_keepers()
     if rearmed:
         print(f"Re-armed the keeper of virtual display(s) {', '.join(rearmed)} "

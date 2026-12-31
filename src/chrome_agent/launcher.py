@@ -95,11 +95,16 @@ def _platform_candidates() -> list[str]:
         return [
             "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
             "/Applications/Chromium.app/Contents/MacOS/Chromium",
+            # where somebody who may not write to /Applications puts it
+            os.path.expanduser("~/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
         ]
     elif sys.platform == "win32":
         return [
             r"C:\Program Files\Google\Chrome\Application\chrome.exe",
             r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+            # where Chrome's installer puts it for somebody without administrator rights
+            os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser(r"~\AppData\Local"),
+                         r"Google\Chrome\Application\chrome.exe"),
         ]
     return []
 

@@ -130,6 +130,9 @@ def main():
         time.sleep(1)
     check("a browser that was closed leaves the list", second not in out)
 
+    code, _, _ = run("cleanup")
+    check("cleanup", code == 0)
+
     from_home = Path(os.environ.get("CHROME_AGENT_DIR") or (
         Path.home() / ".local/state/chrome-agent" if sys.platform == "win32" else "/tmp/chrome-agent"))
     left = [p.name for p in from_home.glob("session-*")]
