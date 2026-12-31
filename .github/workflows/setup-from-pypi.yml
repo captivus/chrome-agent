@@ -48,7 +48,7 @@ jobs:
           tail -5 ~/out/jupyter.log
       - name: 5 install chrome-agent
         if: always()
-        run: uv tool install --refresh chrome-agent==0.10.2
+        run: uv tool install --refresh chrome-agent==0.10.3
       - name: 5 check chrome-agent in a new terminal
         if: always()
         run: which chrome-agent; chrome-agent --version
@@ -176,7 +176,7 @@ jobs:
         run: |
           iex $env:NEWTERM
           $ErrorActionPreference = 'Continue'
-          uv tool install --refresh chrome-agent==0.10.2
+          uv tool install --refresh chrome-agent==0.10.3
       - name: 5 check chrome-agent in a new terminal
         if: always()
         run: |
