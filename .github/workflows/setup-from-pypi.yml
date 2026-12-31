@@ -89,11 +89,23 @@ jobs:
         if: always()
         timeout-minutes: 2
         run: chrome-agent stop web-agents-01; sleep 2; curl -s -m 3 http://localhost:9222/json/version || echo "port closed"
+      - name: A launch from a notebook cell
+        if: always()
+        timeout-minutes: 6
+        run: |
+          cd ~/web-agents; curl -fsSLO https://raw.githubusercontent.com/captivus/chrome-agent/${{ github.sha }}/scripts/from-notebook.py
+          cat > cell2.py <<'PY'
+          import nbformat, nbclient
+          nb = nbformat.v4.new_notebook(cells=[nbformat.v4.new_code_cell("%run from-notebook.py")])
+          nbclient.NotebookClient(nb, timeout=240, allow_errors=True).execute()
+          for o in nb.cells[0].outputs: print(o.get("text") or o)
+          PY
+          uv run python cell2.py | tee ~/out/notebook.txt
       - name: Result
         if: always()
         shell: bash
         run: |
-          echo "${{ runner.os }}, $("$HOME/.local/bin/chrome-agent" --version), ${{ job.status }}" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "${{ runner.os }}, $("$HOME/.local/bin/chrome-agent" --version), ${{ job.status }}, $(grep -ao "NOTEBOOK LAUNCH.*" "$HOME/out/notebook.txt" || echo "notebook launch: no result")" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Keep the output
         if: always()
         uses: actions/upload-artifact@v7.0.2
@@ -233,11 +245,27 @@ jobs:
           $ErrorActionPreference = 'Continue'
           chrome-agent stop web-agents-01; Start-Sleep 2
           curl.exe -s -m 3 http://localhost:9222/json/version; "curl exit $LASTEXITCODE (7 = port closed)"; exit 0
+      - name: A launch from a notebook cell
+        if: always()
+        timeout-minutes: 6
+        run: |
+          iex $env:NEWTERM
+          $ErrorActionPreference = 'Continue'
+          cd $HOME\web-agents; curl.exe -fsSLO https://raw.githubusercontent.com/captivus/chrome-agent/${{ github.sha }}/scripts/from-notebook.py
+          @'
+          import nbformat, nbclient
+          nb = nbformat.v4.new_notebook(cells=[nbformat.v4.new_code_cell("%run from-notebook.py")])
+          nbclient.NotebookClient(nb, timeout=240, allow_errors=True).execute()
+          for o in nb.cells[0].outputs: print(o.get("text") or o)
+          '@ | Set-Content cell2.py
+          $env:PYTHONUTF8 = '1'
+          uv run python cell2.py | Out-File -Encoding utf8 $HOME\out\notebook.txt
+          Get-Content $HOME\out\notebook.txt; exit 0
       - name: Result
         if: always()
         shell: bash
         run: |
-          echo "${{ runner.os }}, $("$HOME/.local/bin/chrome-agent" --version), ${{ job.status }}" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "${{ runner.os }}, $("$HOME/.local/bin/chrome-agent" --version), ${{ job.status }}, $(grep -ao "NOTEBOOK LAUNCH.*" "$HOME/out/notebook.txt" || echo "notebook launch: no result")" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Keep the output
         if: always()
         uses: actions/upload-artifact@v7.0.2
