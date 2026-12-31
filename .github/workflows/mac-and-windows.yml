@@ -45,6 +45,9 @@ jobs:
       - run: uv tool install dist/*.whl
       - name: Use it
         run: uv run --no-project --python 3.12 scripts/try-installed.py
+      - name: Use it from an account whose name has a space and an accent
+        if: always()
+        run: CHROME_AGENT_DIR="$RUNNER_TEMP/José Smith/chrome-agent" uv run --no-project --python 3.12 scripts/try-installed.py
       - name: Tests of the parts that differ per system
         if: always()
         run: uv run --python 3.12 pytest -q tests/test_processes.py
