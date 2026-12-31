@@ -67,6 +67,13 @@ jobs:
         if: always()
         timeout-minutes: 2
         run: chrome-agent status web-agents-01
+      - name: 7 install Claude Code (no sign-in)
+        if: always()
+        timeout-minutes: 5
+        run: curl -fsSL https://claude.ai/install.sh | bash
+      - name: 7 check it in a new terminal
+        if: always()
+        run: cd ~/web-agents; which claude; claude --version
       - name: 8 the commands an agent would use
         if: always()
         timeout-minutes: 3
@@ -173,6 +180,18 @@ jobs:
           iex $env:NEWTERM
           $ErrorActionPreference = 'Continue'
           chrome-agent status web-agents-01
+      - name: 7 install Claude Code (no sign-in)
+        if: always()
+        timeout-minutes: 5
+        run: |
+          iex $env:NEWTERM
+          irm https://claude.ai/install.ps1 | iex
+      - name: 7 check it in a new terminal
+        if: always()
+        run: |
+          iex $env:NEWTERM
+          cd ~/web-agents
+          (Get-Location).Path; (Get-Command claude).Source; claude --version
       - name: 8 the commands an agent would use, from PowerShell
         if: always()
         timeout-minutes: 3
