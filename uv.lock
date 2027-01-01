@@ -115,7 +115,7 @@ wheels = [
 
 [[package]]
 name = "chrome-agent"
-version = "0.10.3"
+version = "0.10.4"
 source = { editable = "." }
 dependencies = [
     { name = "cryptography" },
