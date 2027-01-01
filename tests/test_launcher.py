@@ -215,9 +215,13 @@ async def test_instance_naming(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_cleanup_removes_stale_dirs(tmp_path):
-    """Removes session directories with no running Chrome process."""
-    stale_dir = os.path.join(_SESSION_ROOT, "session-stale-test")
+def test_cleanup_removes_stale_dirs(tmp_path, monkeypatch):
+    """Removes session directories with no running Chrome process on the host."""
+    from chrome_agent import launcher, registry
+
+    monkeypatch.setattr(registry, "_can_prune_shared_state", lambda: True)
+    monkeypatch.setattr(launcher, "_SESSION_ROOT", str(tmp_path))
+    stale_dir = str(tmp_path / "session-stale-test")
     os.makedirs(stale_dir, exist_ok=True)
     lock_path = os.path.join(stale_dir, "SingletonLock")
     try:

@@ -309,22 +309,26 @@ def test_enumerate_mixed_liveness(tmp_path):
     assert alive_map["proj-02"] is False
 
 
-def test_cleanup_removes_stale(tmp_path):
-    """Cleanup removes dead instances and their session directories."""
+def test_cleanup_removes_stale(tmp_path, monkeypatch):
+    """Cleanup removes dead instances and their session directories on the host."""
+    from chrome_agent import registry
+
+    monkeypatch.setattr(registry, "_can_prune_shared_state", lambda: True)
+    monkeypatch.setattr(registry, "_listening_sockets", lambda: [])
     reg_path = str(tmp_path / "registry.json")
     session_dir = str(tmp_path / "stale-session")
     os.makedirs(session_dir)
 
-    registry = {
+    entries = {
         "proj-01": {
-            "port": _free_port(),
+            "port": 9600,
             "pid": 99999999,
             "browser_version": "Chrome/147",
             "user_data_dir": session_dir,
         },
     }
     with open(reg_path, "w") as f:
-        json.dump(registry, f)
+        json.dump(entries, f)
 
     removed = cleanup(registry_path=reg_path)
 
@@ -334,6 +338,56 @@ def test_cleanup_removes_stale(tmp_path):
         lookup("proj-01", registry_path=reg_path)
 
     assert not os.path.exists(session_dir)
+
+
+@pytest.mark.parametrize("namespace", ["pid:[4026531836]", "pid:[4026534321]", None])
+def test_cleanup_checks_kernel_pid_namespace(tmp_path, monkeypatch, namespace):
+    """Missing processes in a child namespace cannot justify deleting shared state."""
+    from chrome_agent import launcher, registry
+
+    path = tmp_path / "registry.json"
+    tracked = tmp_path / "session-tracked"
+    untracked = tmp_path / "session-untracked"
+    tracked.mkdir()
+    untracked.mkdir()
+    register(
+        working_dir=str(tmp_path),
+        pid=99999999,
+        port_override=9600,
+        browser_version="",
+        user_data_dir=str(tracked),
+        registry_path=str(path),
+    )
+    before = path.read_bytes()
+    monkeypatch.setattr(launcher, "_SESSION_ROOT", str(tmp_path))
+    monkeypatch.setattr(launcher, "REGISTRY_PATH", str(path))
+    real_readlink = os.readlink
+
+    def readlink(path, *args, **kwargs):
+        if path != "/proc/self/ns/pid":
+            return real_readlink(path, *args, **kwargs)
+        if namespace is None:
+            raise PermissionError(path)
+        return namespace
+
+    monkeypatch.setattr(registry.sys, "platform", "linux")
+    monkeypatch.setattr(os, "readlink", readlink)
+    monkeypatch.setattr(registry, "_listening_sockets", lambda: [])
+    monkeypatch.setattr(registry, "_profile_in_use", lambda _: None)
+    monkeypatch.setattr(launcher, "_profile_in_use", lambda _: None)
+
+    if namespace == "pid:[4026531836]":
+        assert len(cleanup(registry_path=str(path))) == 1
+        assert json.loads(path.read_bytes()) == {}
+        assert not tracked.exists()
+        assert launcher.cleanup_sessions(registry_path=str(path)) == []
+        assert not untracked.exists()
+    else:
+        assert cleanup(registry_path=str(path)) == []
+        assert launcher.cleanup_sessions(registry_path=str(path)) == []
+        assert path.read_bytes() == before
+        assert tracked.is_dir()
+        assert untracked.is_dir()
 
 
 def test_cleanup_preserves_live(tmp_path):

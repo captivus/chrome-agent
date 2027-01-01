@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 
+from . import registry
 from .connection import check_cdp_port
 from .registry import _profile_in_use, REGISTRY_PATH, InstanceInfo, allocate_port, register, cleanup
 from .registry import _load_registry, _resolve_path
@@ -616,7 +617,10 @@ def cleanup_sessions(
 
     Returns the list of removed instance names from the registry.
     """
-    # Registry cleanup (iteration 2)
+    if not registry._can_prune_shared_state():
+        # The orphan sweep also relies on PIDs from the host's process view.
+        return []
+
     removed = cleanup(registry_path=registry_path)
 
     # Session dirs still referenced by a registry entry (i.e. instances the

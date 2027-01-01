@@ -19,6 +19,7 @@ import os
 import re
 import shutil
 import socket
+import sys
 import tempfile
 import threading
 from dataclasses import dataclass
@@ -1079,6 +1080,19 @@ def deregister(
     return True
 
 
+def _can_prune_shared_state() -> bool:
+    """Whether missing processes can be used to prune the shared registry and profiles."""
+    if sys.platform != "linux":
+        return True
+    try:
+        pid_namespace = os.readlink("/proc/self/ns/pid")
+    except OSError:
+        return False
+    # Linux reserves PID_NS_INIT_INO (0xEFFFFFFC) for its initial PID namespace.
+    # PID 1's command name cannot distinguish a container from the host.
+    return pid_namespace == "pid:[4026531836]"
+
+
 def cleanup(
     registry_path: str | None = None,
 ) -> list[str]:
@@ -1086,6 +1100,11 @@ def cleanup(
 
     Returns the list of removed instance names.
     """
+    if not _can_prune_shared_state():
+        # A sandbox can share the registry while seeing neither the host
+        # browser's PID nor its listener. Their absence cannot prove it exited.
+        return []
+
     path = _resolve_path(registry_path)
     removed = []
     with _editing_registry(path) as registry:
