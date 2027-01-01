@@ -21,6 +21,10 @@ import time
 
 import pytest
 
+from isolation import require_cli_seal
+
+require_cli_seal()
+
 import chrome_agent.virtual_display as vd
 from chrome_agent.desktop import browser_placements, display_running
 from chrome_agent.launcher import launch_browser
@@ -170,21 +174,31 @@ def test_missing_xvfb_is_a_clear_error(monkeypatch, display_dir):
     assert "--display desktop" in message
 
 
-def test_keeper_rearmed_by_cleanup_removes_an_unused_display(display_dir):
-    """A managed display whose keeper was killed is re-armed by cleanup, and
-    the new keeper removes it once nothing uses it."""
-    display = vd.acquire_display()
-    for pid in vd._keeper_pids(display):
-        os.kill(pid, signal.SIGTERM)
-    time.sleep(0.5)
-    assert not vd._keeper_pids(display)
-    _expire_claim(display)
+def test_cleanup_and_keeper_adoption_refuse_an_incomplete_process_view(display_dir, monkeypatch):
+    display = ":151"
+    record = {"display": display, "pid": 123, "start": "456"}
+    vd._write_record(display, record)
+    vd.claim(display)
+    monkeypatch.setattr(vd, "_can_prune_shared_state", lambda: False)
+    monkeypatch.setattr(vd, "_server_alive", lambda _: pytest.fail("shared Xvfb must not be judged"))
+    monkeypatch.setattr(vd, "_forget", lambda _: pytest.fail("shared record must not be removed"))
 
-    assert vd.rearm_keepers() == [display]
-    deadline = time.monotonic() + vd.CHECK_INTERVAL * 6
-    while display_running(display) and time.monotonic() < deadline:
-        time.sleep(0.2)
-    assert not display_running(display)
+    assert vd.rearm_keepers() == []
+    vd.keep(display)
+    assert vd._read_record(display) == record
+    assert os.path.exists(vd._claim_path(display))
+
+
+def test_host_cleanup_rearms_a_live_display_without_a_keeper(display_dir, monkeypatch):
+    display = ":151"
+    vd._write_record(display, {"display": display, "pid": 123, "start": "456"})
+    spawned = []
+    with monkeypatch.context() as m:
+        m.setattr(vd, "_can_prune_shared_state", lambda: True)
+        m.setattr(vd, "_server_alive", lambda _: True)
+        m.setattr(vd, "_keeper_pids", lambda _: [])
+        m.setattr(vd, "_spawn_keeper", spawned.append)
+        assert vd.rearm_keepers() == spawned == [display]
 
 
 def test_default_display_follows_the_caller(monkeypatch):
@@ -508,7 +522,7 @@ def test_a_launcher_killed_while_xvfb_starts_leaves_a_display_its_keeper_removes
     assert not display_running(display)
 
 
-# ---- review of f2ba3c4: a keeper owns one server; a pending display is never handed out; a failed start keeps its log ----
+# ---- A keeper owns one server; startup publishes only a ready display ----
 
 def _sleeper():
     p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
@@ -556,10 +570,104 @@ def test_a_pending_display_is_never_handed_out(display_dir, monkeypatch):
         p.kill(); p.wait()
 
 
-def test_a_start_that_fails_keeps_its_log_and_leaves_no_record(display_dir, monkeypatch):
-    monkeypatch.setattr(vd.shutil, "which", lambda name: "/bin/false" if name == "Xvfb" else shutil.which(name))
+def test_a_failed_xvfb_start_publishes_no_numbered_files(display_dir, monkeypatch):
+    monkeypatch.setattr(vd.shutil, "which", lambda name: "/bin/false")
     vd.start_and_keep(":152")
-    assert vd._read_record(":152") is None and os.path.exists(os.path.join(str(display_dir), "152.log"))
+    assert list(display_dir.iterdir()) == []
+
+
+@pytest.mark.parametrize("damaged", [None, b"{broken", b"\xff"])
+@pytest.mark.parametrize("peer_repaired", [False, True])
+def test_keeper_repairs_missing_or_unreadable_metadata(display_dir, monkeypatch, damaged, peer_repaired):
+    display = ":151"
+    mine = {"display": display, "pid": 123, "start": "456", "ready": True}
+    display_dir.mkdir(exist_ok=True)
+    path = display_dir / "151.json"
+    if damaged is not None:
+        path.write_bytes(damaged)
+    read_record = vd._read_record
+    reads = 0
+
+    def read(display):
+        nonlocal reads
+        reads += 1
+        if reads == 2 and peer_repaired:
+            vd._write_record(display, mine)
+        return read_record(display)
+
+    class EndOfPoll(Exception):
+        pass
+
+    def end_of_poll(seconds):
+        raise EndOfPoll
+
+    with monkeypatch.context() as m:
+        m.setattr(vd, "_read_record", read)
+        m.setattr(vd, "_server_alive", lambda record: record == mine)
+        m.setattr(vd.os, "kill", lambda *args: pytest.fail("metadata recovery must not signal Xvfb"))
+        m.setattr(vd.time, "sleep", end_of_poll)
+        with pytest.raises(EndOfPoll):
+            vd.keep(display, mine)
+    assert vd._read_record(display) == mine
+
+
+def test_keeper_requires_two_zero_client_counts(display_dir, monkeypatch):
+    display = ":151"
+    mine = {"display": display, "pid": 123, "start": "456"}
+    vd._write_record(display, mine)
+    answers = iter([0, 1, None, 0, 0])
+    observed = []
+
+    def count(display):
+        observed.append(next(answers))
+        return observed[-1]
+
+    stopped = []
+    with monkeypatch.context() as m:
+        m.setattr(vd, "_server_alive", lambda record: record == mine)
+        m.setattr(vd, "_serves_display", lambda *args: True)
+        m.setattr(vd, "_client_count", count)
+        m.setattr(vd.time, "sleep", lambda seconds: None)
+        m.setattr(vd, "stop_display", lambda display, *, expected: stopped.append(expected))
+        vd.keep(display, mine)
+    assert observed == [0, 1, None, 0, 0]
+    assert stopped == [mine]
+
+
+@pytest.mark.parametrize("registered", [False, True])
+def test_keeper_fallback_has_a_grace_period_and_protects_registered_browsers(
+    display_dir, monkeypatch, registered,
+):
+    display = ":151"
+    mine = {"display": display, "pid": 123, "start": "456"}
+    vd._write_record(display, mine)
+    elapsed = 0
+    stopped = []
+
+    class EndOfPoll(Exception):
+        pass
+
+    def advance(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+        if elapsed > vd.CLIENT_QUERY_GRACE + 2 * vd.CHECK_INTERVAL:
+            raise EndOfPoll
+
+    with monkeypatch.context() as m:
+        m.setattr(vd, "_server_alive", lambda record: record == mine)
+        m.setattr(vd, "_serves_display", lambda *args: True)
+        m.setattr(vd, "_client_count", lambda display: None)
+        m.setattr(vd, "_no_registered_browser", lambda display: not registered)
+        m.setattr(vd, "display_users", lambda *args, **kwargs: [])
+        m.setattr(vd.time, "monotonic", lambda: elapsed)
+        m.setattr(vd.time, "sleep", advance)
+        m.setattr(vd, "stop_display", lambda display, *, expected: stopped.append(elapsed))
+        if registered:
+            with pytest.raises(EndOfPoll):
+                vd.keep(display, mine)
+        else:
+            vd.keep(display, mine)
+    assert stopped == ([] if registered else [vd.CLIENT_QUERY_GRACE + vd.CHECK_INTERVAL])
 
 
 # ---- 21 Dec 2026: a screen started without a key let every account of the computer see and operate the browsers on it ----
@@ -876,20 +984,20 @@ def _systemd_user() -> bool:
 
 @pytest.mark.skipif(not _systemd_user(), reason="needs a systemd user manager")
 @pytest.mark.parametrize("terminal", [False, True])
-def test_a_service_stays_off_the_desktop_and_a_terminal_does_not(tmp_path, display_dir, stand_in_desktop, terminal):
+def test_a_service_stays_off_the_desktop_and_a_terminal_does_not(cli_env, tmp_path, display_dir, stand_in_desktop, terminal):
     """A user service inherits the DISPLAY of the desktop. Launched there, by nobody, a browser goes on a virtual
     display; the same command under a terminal opens on the desktop. A service has no agent above it, so this is
     the real command, asked in full."""
     command = [os.path.join(os.path.dirname(sys.executable), "chrome-agent"), "launch"]
     if terminal:
         command = ["script", "-qec", " ".join(command), "/dev/null"]
-    settings = {"DISPLAY": stand_in_desktop, "CHROME_AGENT_DIR": tmp_path / "state",
-                "CHROME_AGENT_DISPLAY_DIR": display_dir, "PATH": os.environ["PATH"]}
+    settings = {**cli_env, "DISPLAY": stand_in_desktop,
+                "CHROME_AGENT_DISPLAY_DIR": str(display_dir)}
     # KillMode: the browser outlives the command, as from a real detached script.
     subprocess.run(["systemd-run", "--user", "--wait", "--collect", "--quiet", "-p", "KillMode=process",
                     "-p", f"WorkingDirectory={tmp_path}", *(f"--setenv={k}={v}" for k, v in settings.items()), *command],
                    check=True, timeout=90)
-    path = str(tmp_path / "state" / "registry.json")
+    path = os.path.join(cli_env["CHROME_AGENT_DIR"], "registry.json")
     with open(path) as f:
         (name, entry), = json.load(f).items()
     try:

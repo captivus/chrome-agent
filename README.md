@@ -577,6 +577,23 @@ On Windows, the state folder is `.local\state\chrome-agent` in your home folder.
 
 ## Releasing (maintainer)
 
+On Linux, run tests with `sh tests/isolated.sh`. It needs bubblewrap and the project virtual environment.
+The runner separates the test process and network views, browser profiles, display state, and X sockets.
+Test modules that launch real browsers or the CLI also check their state roots when imported.
+
+A running display keeper keeps the code it started with until its display next starts. A new keeper repairs a missing
+or unreadable display record. It checks connected X clients before idle shutdown. After two minutes of inconclusive
+client counts, it may use the previous process check only when its configured registry lists no browser on that display.
+
+Follow-up boundaries for this fix
+
+- A sandbox in the initial PID namespace with socket access blocked.
+- Other writers, including snapshots, the keyring, pointer state, clipboard locks, the protocol cache and the owner-stop log.
+- A caller that can reach CDP and send `Browser.close` directly.
+- A client connecting after the final X client count and before the signal.
+- Stale X socket or lock files. A sandbox can still try a hidden display number. A failed attempt publishes no numbered
+  display files, and a new keeper treats lost metadata as something to repair.
+
 Releases are cut from the project root with `release X.Y.Z` (or `release` for an interactive version prompt). The tool bumps `pyproject.toml`, commits, tags, pushes -- which triggers the PyPI publish workflow via GitHub Actions Trusted Publishing. Release notes auto-generate from commit messages between tags, so commits should read well as changelog entries.
 
 ## License

@@ -926,6 +926,8 @@ def stop(
     info = lookup(instance_name=instance_name, registry_path=registry_path)
 
     if not info.alive:
+        if not _can_prune_shared_state():
+            return f"Cannot verify {instance_name} from this PID namespace; entry and profile left alone"
         # Already dead -- just clean up the registry entry
         _forget(info, path)
         logger.info("Instance %s was already dead, cleaned up", instance_name)
@@ -969,6 +971,8 @@ def stop(
             in_use = _profile_in_use(info.user_data_dir)
             if in_use is not None:  # started through a wrapper: which process to end is not known for certain
                 raise StillRunningError(instance_name, in_use)
+            if not _can_prune_shared_state():
+                return f"Cannot verify {instance_name} from this PID namespace; entry and profile left alone"
             outcome = (
                 f"{instance_name} was stale (port {info.port} serves a different "
                 f"browser), cleaned up without touching it"

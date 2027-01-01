@@ -6,6 +6,10 @@ Runs against a real browser on port 9333 (session fixture).
 
 import pytest
 
+from isolation import require_cli_seal
+
+require_cli_seal()
+
 from chrome_agent.protocol import _resolve_port, discover_protocol, fetch_protocol_schema
 from chrome_agent.registry import InstanceInfo
 

@@ -20,6 +20,10 @@ import time
 
 import pytest
 
+from isolation import require_cli_seal
+
+require_cli_seal()
+
 from chrome_agent.registry import stop
 from test_occlusion import display_dir, stand_in_desktop  # noqa: F401  (fixtures)
 

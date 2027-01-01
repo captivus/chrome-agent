@@ -16,6 +16,10 @@ import tempfile
 
 import pytest
 
+from isolation import require_cli_seal
+
+require_cli_seal()
+
 from chrome_agent.connection import check_cdp_port
 from chrome_agent.launcher import (
     BrowserNotFoundError,

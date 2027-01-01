@@ -10,6 +10,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from isolation import require_cli_seal
+
+require_cli_seal()
+
 from chrome_agent.instance_status import (
     InstanceStatus,
     PageTarget,

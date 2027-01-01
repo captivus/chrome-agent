@@ -19,6 +19,10 @@ import time
 
 import pytest
 
+from isolation import require_cli_seal
+
+require_cli_seal()
+
 from chrome_agent import owner as owner_mod
 from chrome_agent.instance_status import InstanceStatus, format_status_json, format_status_text
 from chrome_agent.launcher import launch_browser

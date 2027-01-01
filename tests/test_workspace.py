@@ -11,6 +11,10 @@ import time
 
 import pytest
 
+from isolation import require_cli_seal
+
+require_cli_seal()
+
 from chrome_agent import cli, launcher, workspace
 from chrome_agent.registry import InstanceInfo
 from chrome_agent.workspace import (STICKY, WorkspaceError, parse_workspace, pick_spare, profile_matches,

@@ -12,6 +12,10 @@ import threading
 
 import pytest
 
+from isolation import require_cli_seal
+
+require_cli_seal()
+
 import chrome_agent.registry as registry_mod
 from chrome_agent.launcher import launch_browser
 from chrome_agent.registry import _port_is_listening, register

@@ -10,6 +10,10 @@ import threading
 
 import pytest
 
+from isolation import require_cli_seal
+
+require_cli_seal()
+
 from chrome_agent.connection import PortStatus, check_cdp_port
 
 CDP_PORT = 9333

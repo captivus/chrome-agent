@@ -11,6 +11,10 @@ import socket
 
 import pytest
 
+from isolation import require_cli_seal
+
+require_cli_seal()
+
 from chrome_agent.cdp_client import CDPClient, get_ws_url
 from chrome_agent.launcher import launch_browser, names_a_proxy
 

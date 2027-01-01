@@ -390,6 +390,28 @@ def test_cleanup_checks_kernel_pid_namespace(tmp_path, monkeypatch, namespace):
         assert untracked.is_dir()
 
 
+@pytest.mark.parametrize("alive", [False, True])
+def test_child_stop_cannot_remove_a_browser_it_only_judges_dead(tmp_path, monkeypatch, alive):
+    from chrome_agent import registry
+
+    profile = tmp_path / "session-host"
+    profile.mkdir()
+    marker = profile / "keep"
+    marker.touch()
+    path = tmp_path / "registry.json"
+    register(str(tmp_path), 123, "", str(profile), port_override=9600,
+             registry_path=str(path), name_override="host-browser")
+    before = path.read_bytes()
+    monkeypatch.setattr(registry, "_can_prune_shared_state", lambda: False)
+    monkeypatch.setattr(registry, "_instance_is_alive", lambda *a, **kw: alive)
+    monkeypatch.setattr(registry, "_port_serves", lambda *a: False)
+    monkeypatch.setattr(registry, "process_is_ours", lambda **kw: False)
+    monkeypatch.setattr(registry, "_profile_in_use", lambda _: None)
+
+    assert "left alone" in registry.stop("host-browser", registry_path=str(path))
+    assert path.read_bytes() == before and marker.exists()
+
+
 def test_cleanup_preserves_live(tmp_path):
     """Cleanup preserves instances with live PIDs."""
     reg_path = str(tmp_path / "registry.json")

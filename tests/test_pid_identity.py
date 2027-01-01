@@ -21,6 +21,10 @@ import time
 
 import pytest
 
+from isolation import require_cli_seal
+
+require_cli_seal()
+
 from chrome_agent import registry as reg
 from chrome_agent.registry import (
     InstanceNotFoundError,

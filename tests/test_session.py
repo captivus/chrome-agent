@@ -12,6 +12,10 @@ import asyncio
 import json
 
 import pytest
+
+from isolation import require_cli_seal
+
+require_cli_seal()
 import pytest_asyncio
 
 from chrome_agent.session import run_session

@@ -13,6 +13,10 @@ import sys
 
 import pytest
 
+from isolation import require_cli_seal
+
+require_cli_seal()
+
 from chrome_agent import attach as attach_mod
 from chrome_agent.attach import (
     AmbiguousTargetError,

@@ -9,10 +9,47 @@ import os
 import shutil
 import signal
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
 
+from isolation import linux_seal_root, private_test_environment
+
+
+if sys.platform.startswith("linux"):
+    private = linux_seal_root()
+    for key, leaf in (("CHROME_AGENT_DIR", "registry"), ("CHROME_AGENT_DISPLAY_DIR", "displays")):
+        configured = os.environ.get(key)
+        if configured and Path(configured).resolve() != private / "suite" / leaf:
+            pytest.exit(f"Refusing to use {key} outside this run's private test state.", returncode=4)
+    private.mkdir(mode=0o700, exist_ok=True)
+    os.environ.update(private_test_environment(private / "suite"))
+    home = private / "home"
+    temp = private / "tmp"
+    for folder in (home, temp):
+        folder.mkdir(mode=0o700, exist_ok=True)
+    os.environ.update(HOME=str(home), TMPDIR=str(temp), TEMP=str(temp), TMP=str(temp))
+    tempfile.tempdir = str(temp)
+    for key in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "PULSE_SERVER", "DBUS_SESSION_BUS_ADDRESS"):
+        os.environ.pop(key, None)
+
+
+@pytest.fixture
+def cli_env(tmp_path):
+    """Build subprocess settings from scratch so the caller's roots are never inherited."""
+    root = tmp_path.resolve() / "cli"
+    child = {**os.environ, **private_test_environment(root)}
+    for folder in ("home", "tmp"):
+        (root / folder).mkdir(mode=0o700, exist_ok=True)
+    child.update(HOME=str(root / "home"), TMPDIR=str(root / "tmp"), TMP=str(root / "tmp"), TEMP=str(root / "tmp"))
+    if sys.platform == "win32":
+        child["USERPROFILE"] = child["HOME"]
+    return child
+
+
+# Import only after setting both roots. Imports capture the paths, and CLI
+# subprocesses and display keepers inherit the same isolated environment.
 from chrome_agent import registry
 from chrome_agent.launcher import launch_browser
 
@@ -46,8 +83,8 @@ def event_loop():
 def browser_session(event_loop, tmp_path_factory):
     """Launch a headless browser with CDP for the entire test session.
 
-    Uses an isolated registry so test runs never touch the real registry at
-    /tmp/chrome-agent/registry.json. Provides a browser running on CDP_PORT;
+    Uses an isolated registry inside the test environment. Provides a browser
+    running on CDP_PORT;
     tests that need CDP access use CDPClient or get_ws_url directly.
     """
     reg_path = str(tmp_path_factory.mktemp("registry") / "registry.json")
