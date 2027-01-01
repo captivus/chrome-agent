@@ -529,7 +529,7 @@ def _no_registered_browser(display: str) -> bool:
     except (OSError, ValueError):
         return False
     return isinstance(entries, dict) and all(
-        isinstance(entry, dict) and entry.get("display") and entry["display"] != display
+        isinstance(entry, dict) and entry.get("display") != display
         for entry in entries.values()
     )
 
@@ -607,15 +607,20 @@ def rearm_keepers() -> list[str]:
     from .desktop import display_running
 
     try:
-        names = os.listdir(STATE_DIR)
+        with open(os.path.join(STATE_DIR, ".lock"), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            numbers = set()
+            for name in os.listdir(STATE_DIR):
+                number, _, kind = name.partition(".")
+                if number.isascii() and number.isdecimal() and kind in {"json", "claim", "key", "log"}:
+                    numbers.add(number)
+            for number in numbers:
+                display = f":{number}"
+                record = _read_record(display)
+                if not (record and _server_alive(record)) and not display_running(display):
+                    _forget(display)
     except OSError:
-        names = []
-    for name in names:
-        if name.endswith(".json"):
-            display = f":{name[:-5]}"
-            record = _read_record(display)
-            if not (record and _server_alive(record)) and not display_running(display):
-                _forget(display)
+        pass
     rearmed = []
     for display in managed_displays():
         if not _keeper_pids(display):

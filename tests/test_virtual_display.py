@@ -201,6 +201,41 @@ def test_host_cleanup_rearms_a_live_display_without_a_keeper(display_dir, monkey
         assert vd.rearm_keepers() == spawned == [display]
 
 
+@pytest.mark.parametrize("host", [True, False])
+def test_cleanup_only_removes_numbered_leftovers_for_a_free_display(display_dir, monkeypatch, host):
+    display_dir.mkdir()
+    for number in (151, 152):
+        for kind in ("claim", "key", "log"):
+            (display_dir / f"{number}.{kind}").touch()
+    checked = []
+
+    def listening(display):
+        checked.append(display)
+        return display == ":152"
+
+    monkeypatch.setattr(vd, "_can_prune_shared_state", lambda: host)
+    monkeypatch.setattr("chrome_agent.desktop.display_running", listening)
+    assert vd.rearm_keepers() == []
+    assert set(checked) == ({":151", ":152"} if host else set())
+    for kind in ("claim", "key", "log"):
+        assert (display_dir / f"151.{kind}").exists() == (not host)
+        assert (display_dir / f"152.{kind}").exists()
+
+
+def test_headless_and_other_display_entries_do_not_block_idle_fallback(tmp_path, monkeypatch):
+    from chrome_agent import registry
+
+    path = tmp_path / "registry.json"
+    monkeypatch.setattr(registry, "REGISTRY_PATH", str(path))
+    entries = {"headless": {"pid": 123}, "elsewhere": {"display": ":152"}}
+    path.write_text(json.dumps(entries))
+    assert vd._no_registered_browser(":151")
+
+    entries["here"] = {"display": ":151"}
+    path.write_text(json.dumps(entries))
+    assert not vd._no_registered_browser(":151")
+
+
 def test_default_display_follows_the_caller(monkeypatch):
     """Agent sessions default to a virtual display; the user's terminal to
     the desktop; CHROME_AGENT_DISPLAY overrides; an agent already on a
