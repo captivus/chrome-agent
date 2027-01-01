@@ -43,18 +43,18 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 
 from .owner import _pid_namespace
-from .registry import _can_prune_shared_state
-from .state_dir import account_dir
+from . import state_dir
 from .utils import process_is_ours, process_start_time
 
 # Outside /tmp/chrome-agent on purpose: every launch sweeps that directory for
 # orphaned profiles, and an older chrome-agent would take this for one.
 # CHROME_AGENT_DISPLAY_DIR moves it (tests use it to keep their displays apart
 # from real ones; the keeper inherits it).
-STATE_DIR = account_dir("/tmp/chrome-agent-displays", "CHROME_AGENT_DISPLAY_DIR")
+STATE_DIR = state_dir.scoped_state_dir("/tmp/chrome-agent-displays", "CHROME_AGENT_DISPLAY_DIR")
 FIRST_DISPLAY = 100
 LAST_DISPLAY = 199
 SCREEN = "1920x1080x24"
@@ -96,7 +96,8 @@ def _claim_path(display: str) -> str:
 def _read_record(display: str) -> dict | None:
     try:
         with open(_record_path(display)) as f:
-            return json.load(f)
+            record = json.load(f)
+        return record if isinstance(record, dict) and isinstance(record.get("pid"), int) else None
     except (OSError, json.JSONDecodeError):
         return None
 
@@ -106,7 +107,7 @@ def _server_alive(record: dict) -> bool:
     if namespace is not None:
         if namespace != _pid_namespace() or not record.get("start"):
             return False
-    elif not _can_prune_shared_state() or not record.get("start"):
+    elif not state_dir.may_change_state() or not record.get("start"):
         return False  # A legacy PID is meaningful only in the host process view.
     if not process_is_ours(pid=record["pid"], expected_start=record.get("start")):
         return False
@@ -181,6 +182,8 @@ def _enters_without_key(display: str) -> bool | None:
 def claim(display: str) -> None:
     """Tell the keeper a browser is about to start on ``display``."""
     path = _claim_path(display)
+    if not state_dir.may_change_state(path):
+        raise PermissionError("Cannot claim a display outside the visible chrome-agent state")
     with open(path, "a"):
         pass
     os.utime(path)
@@ -220,12 +223,9 @@ def _number_free(n: int) -> bool:
     moves on to the next number."""
     from .desktop import display_running
 
-    if not _can_prune_shared_state():
-        # A PID or socket hidden from this caller can still be in use on the host.
-        if any(os.path.lexists(path) for path in (_record_path(f":{n}"),
-                                                f"/tmp/.X{n}-lock", f"/tmp/.X11-unix/X{n}")):
-            return False
-    return not display_running(f":{n}")
+    return not any(os.path.lexists(path) for path in (
+        _record_path(f":{n}"), f"/tmp/.X{n}-lock", f"/tmp/.X11-unix/X{n}",
+    )) and not display_running(f":{n}")
 
 
 def _start(n: int) -> dict | None:
@@ -237,12 +237,11 @@ def _start(n: int) -> dict | None:
     it: a launcher that dies at any point (Ctrl-C, its process group killed)
     leaves nothing that no one will stop. Review of f2ba3c4."""
     display = f":{n}"
-    claim(display)
     keeper = _spawn_keeper(display, start=True)
     deadline = time.monotonic() + START_TIMEOUT + 2
     while time.monotonic() < deadline:
         record = _read_record(display)
-        if record and record.get("keeper") == keeper.pid and record.get("ready") and _server_alive(record):
+        if record and record.get("ready") and _server_alive(record):
             return record
         if keeper.poll() is not None:
             return None
@@ -251,11 +250,16 @@ def _start(n: int) -> dict | None:
 
 
 def _write_record(display: str, record: dict) -> None:
-    _state_dir()
-    tmp = _record_path(display) + f".{os.getpid()}.tmp"
-    with open(tmp, "w") as f:
-        json.dump(record, f)
-    os.replace(tmp, _record_path(display))
+    if not state_dir.may_change_state(_record_path(display)):
+        raise PermissionError("Cannot write a display record outside the visible chrome-agent state")
+    fd, tmp = tempfile.mkstemp(prefix=".display-record-", dir=_state_dir())
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(record, f)
+        os.replace(tmp, _record_path(display))
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
 
 
 def acquire_display() -> str:
@@ -270,7 +274,10 @@ def acquire_display() -> str:
     if shutil.which("Xvfb") is None:
         raise VirtualDisplayError(INSTALL_HINT)
 
-    with open(os.path.join(_state_dir(), ".lock"), "w") as lock:
+    if not state_dir.may_change_state(STATE_DIR, os.path.join(STATE_DIR, ".lock")):
+        raise VirtualDisplayError("Cannot acquire a display outside the visible chrome-agent state")
+
+    with open(os.path.join(_state_dir(), ".lock"), "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         for display, record in sorted(managed_displays().items(), key=lambda found: int(_number(found[0]))):
             if not record.get("ready", True):
@@ -281,37 +288,13 @@ def acquire_display() -> str:
             if not _keeper_pids(display):
                 _spawn_keeper(display)
             return display
-        for n in range(FIRST_DISPLAY, LAST_DISPLAY + 1):
-            if not _number_free(n):
-                continue
-            record = _start(n)
-            if record is None:
-                continue
-            display = record["display"]
-            claim(display)
-            return display
+    for n in range(FIRST_DISPLAY, LAST_DISPLAY + 1):
+        if _number_free(n) and (record := _start(n)):
+            return record["display"]
     raise VirtualDisplayError(
         f"could not start Xvfb on any display :{FIRST_DISPLAY}-:{LAST_DISPLAY} "
-        f"(see {STATE_DIR}/<n>.log)"
+        "without an available, verified X server"
     )
-
-
-def display_users(display: str, exclude: set[int] = frozenset()) -> list[int]:
-    """PIDs of our processes running with DISPLAY set to ``display``."""
-    number = _number(display)
-    wanted = {f"DISPLAY=:{number}".encode(), f"DISPLAY=:{number}.0".encode()}
-    users = []
-    for entry in os.listdir("/proc"):
-        if not entry.isdigit() or int(entry) in exclude:
-            continue
-        try:
-            with open(f"/proc/{entry}/environ", "rb") as f:
-                items = f.read().split(b"\0")
-        except OSError:
-            continue
-        if any(item in wanted for item in items):
-            users.append(int(entry))
-    return users
 
 
 def _claimed_recently(display: str) -> bool:
@@ -321,20 +304,36 @@ def _claimed_recently(display: str) -> bool:
         return False
 
 
-def _forget(display: str) -> None:
-    for path in (_record_path(display), _claim_path(display),
-                 os.path.join(STATE_DIR, f"{_number(display)}.key"),
-                 os.path.join(STATE_DIR, f"{_number(display)}.log")):
-        try:
-            os.remove(path)
-        except OSError:
-            pass
+def _display_paths(display: str) -> tuple[str, ...]:
+    return (
+        _record_path(display), _claim_path(display),
+        os.path.join(STATE_DIR, f"{_number(display)}.key"),
+        os.path.join(STATE_DIR, f"{_number(display)}.log"),
+    )
+
+
+def _forget(display: str, mine: dict | None = None) -> None:
+    paths = _display_paths(display)
+    if not state_dir.may_change_state(*paths):
+        return
+    if mine is not None:
+        if not _own(_read_record(display), mine):
+            return
+        staging = mine.get("staging")
+        if (staging and os.path.dirname(staging) == STATE_DIR
+                and os.path.basename(staging).startswith(".xvfb-")
+                and state_dir.may_change_state(staging)):
+            shutil.rmtree(staging, ignore_errors=True)
+    for path in paths:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(path)
 
 
 def stop_display(display: str) -> bool:
     """Stop a managed display's Xvfb (verified by pid and start time)."""
     record = _read_record(display)
-    if not record or not _server_alive(record):
+    if (not state_dir.may_change_state(*_display_paths(display))
+            or not record or not _server_alive(record)):
         return False
     try:
         os.kill(record["pid"], signal.SIGTERM)
@@ -348,8 +347,7 @@ def stop_display(display: str) -> bool:
             os.kill(record["pid"], signal.SIGKILL)
         except ProcessLookupError:
             pass
-    if _own(_read_record(display), record):
-        _forget(display)
+    _forget(display, record)
     return True
 
 
@@ -357,25 +355,20 @@ def _own(record: dict | None, mine: dict) -> bool:
     return record is not None and all(record.get(key) == mine.get(key) for key in ("pid", "start", "pidns"))
 
 
-def _drop(display: str, mine: dict, log: bool) -> None:
-    """Remove DISPLAY's record and claim (and its log if LOG), under the lock, only while the record is MINE's: a
-    keeper never touches a later server's files (review of f2ba3c4)."""
-    with open(os.path.join(_state_dir(), ".lock"), "w") as lock:
+def _drop(display: str, mine: dict) -> None:
+    lock_path = os.path.join(STATE_DIR, ".lock")
+    if not state_dir.may_change_state(lock_path, *_display_paths(display)):
+        return
+    with open(lock_path, "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if not _own(_read_record(display), mine):
-            return
-        for path in (_record_path(display), _claim_path(display),
-                     os.path.join(STATE_DIR, f"{_number(display)}.key"),
-                     *([os.path.join(STATE_DIR, f"{_number(display)}.log")] if log else [])):
-            try:
-                os.remove(path)
-            except OSError:
-                pass
+        _forget(display, mine)
 
 
 def write_key(path: str, display: str) -> None:
     """An X authority file with a key nobody else knows. A server started with one admits nobody without it; without one
     it admits every account of the computer, which then sees and operates the browsers on it (21 Dec 2026)."""
+    if not state_dir.may_change_state(path):
+        raise PermissionError("Cannot write an X key outside the visible chrome-agent state")
     parts = [socket.gethostname().encode(), _number(display).encode(), b"MIT-MAGIC-COOKIE-1", secrets.token_bytes(16)]
     entry = struct.pack(">H", 256) + b"".join(struct.pack(">H", len(p)) + p for p in parts)  # 256: this computer
     with contextlib.suppress(FileNotFoundError):
@@ -415,38 +408,93 @@ def admit_own_account(display: str, key: str) -> bool:
         return False
 
 
-def start_and_keep(display: str) -> None:
-    """The keeper of a new display: start its Xvfb, record it (pending, then ready once it answers), keep it."""
-    from .desktop import display_running
-
-    key = os.path.join(_state_dir(), f"{_number(display)}.key")
-    write_key(key, display)
-    argv = [shutil.which("Xvfb") or "Xvfb", *_options(display, SCREEN, key)]
-    log = open(os.path.join(_state_dir(), f"{_number(display)}.log"), "w")
+def _serves_display(display: str, pid: int) -> bool:
+    """Verify that the pathname listener belongs to the Xvfb we started."""
     try:
-        process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
-    finally:
-        log.close()
-    mine = {"display": display, "pid": process.pid, "start": process_start_time(pid=process.pid),
-            "pidns": _pid_namespace(), "argv": argv,
-            "started": time.time(), "keeper": os.getpid(), "ready": False}
-    _write_record(display, mine)
-    deadline = time.monotonic() + START_TIMEOUT
-    while time.monotonic() < deadline and process.poll() is None:
-        if display_running(display) and admit_own_account(display, key):
-            mine["ready"] = True
-            _write_record(display, mine)
-            break
-        time.sleep(0.05)
-    else:
-        if process.poll() is None:
-            process.kill()
-        process.wait()
-        _drop(display, mine, log=False)  # its log stays: the launch's error names it
+        with socket.socket(socket.AF_UNIX) as conn:
+            conn.settimeout(1)
+            conn.connect(f"/tmp/.X11-unix/X{_number(display)}")
+            peer = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+            return struct.unpack("3i", peer)[0] == pid
+    except OSError:
+        return False
+
+
+def start_and_keep(display: str) -> None:
+    """Start Xvfb privately and publish only after it is usable."""
+    lock_path = os.path.join(STATE_DIR, ".lock")
+    if not state_dir.may_change_state(lock_path, *_display_paths(display)):
         return
+    with open(os.path.join(_state_dir(), ".lock"), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not _number_free(int(_number(display))) or any(
+            os.path.lexists(path) for path in _display_paths(display)
+        ):
+            return
+        staging = tempfile.mkdtemp(prefix=".xvfb-", dir=STATE_DIR)
+        key = os.path.join(staging, f"{_number(display)}.key")
+        log_path = os.path.join(staging, "Xvfb.log")
+        claim_source = os.path.join(staging, "claim")
+        published = []
+        process = mine = None
+        try:
+            write_key(key, display)
+            argv = [shutil.which("Xvfb") or "Xvfb", *_options(display, SCREEN, key)]
+            with open(log_path, "w") as log:
+                process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+            mine = {"display": display, "pid": process.pid, "start": process_start_time(pid=process.pid),
+                    "pidns": _pid_namespace(), "argv": argv, "started": time.time(),
+                    "keeper": os.getpid(), "ready": True, "staging": staging}
+            deadline = time.monotonic() + START_TIMEOUT
+            while time.monotonic() < deadline and process.poll() is None:
+                if _serves_display(display, process.pid) and admit_own_account(display, key) and _server_alive(mine):
+                    with open(claim_source, "x"):
+                        pass
+                    for source, target in zip((claim_source, key, log_path), _display_paths(display)[1:]):
+                        os.link(source, target)  # Never replace another process's files.
+                        published.append((source, target))
+                    _write_record(display, mine)
+                    break
+                time.sleep(0.05)
+            else:
+                return
+        finally:
+            if mine is None or not _own(_read_record(display), mine):
+                if process is not None:
+                    if process.poll() is None:
+                        process.kill()
+                    process.wait()
+                for source, target in published:
+                    with contextlib.suppress(FileNotFoundError):
+                        if os.path.samefile(source, target):
+                            os.unlink(target)
+                shutil.rmtree(staging, ignore_errors=True)
+
     keep(display, mine)
-    if process.poll() is None:
-        process.wait(timeout=10)
+
+
+def _query_client_count(display: str) -> int | None:
+    from Xlib.display import Display
+
+    try:
+        with contextlib.closing(Display(display)) as server:
+            server.res_query_version()
+            clients = server.res_query_clients().clients
+            own_base = server.display.info.resource_id_base
+            if not any(client.resource_base == own_base for client in clients):
+                return None
+            return sum(client.resource_base not in (0, own_base) for client in clients)
+    except Exception:
+        return None  # Xlib/socket failures and a missing X-Resource extension are inconclusive.
+
+
+def _display_idle(display: str) -> bool:
+    try:
+        result = subprocess.run([sys.executable, "-m", "chrome_agent.virtual_display", display, "--clients"],
+                                capture_output=True, text=True, timeout=2)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0 and result.stdout.strip() == "0"
 
 
 def keep(display: str, mine: dict | None = None) -> None:
@@ -454,38 +502,44 @@ def keep(display: str, mine: dict | None = None) -> None:
     checks in a row, and no launch has claimed it recently. Bound to one
     server (MINE, or the one recorded when it starts): it never stops or
     forgets a server that took the number later."""
+    lock_path = os.path.join(STATE_DIR, ".lock")
+    if not state_dir.may_change_state(lock_path, *_display_paths(display)):
+        return
     if mine is None:
         mine = _read_record(display)
-        if not mine:
-            return
+        if not mine or not _server_alive(mine):
+            return  # Only a running server in this process view can be adopted.
     idle_checks = 0
     while True:
         record = _read_record(display)
-        if not _own(record, mine):
-            if record is not None or not _server_alive(mine):
-                return
-            # Losing metadata is not a reason to stop an X server. Restore the
-            # record only if it is still absent and the same server is alive.
-            with open(os.path.join(_state_dir(), ".lock"), "w") as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX)
-                if os.path.lexists(_record_path(display)) or not _server_alive(mine):
-                    return
-                _write_record(display, mine)
-            idle_checks = 0
-            continue
-        if not _server_alive(record):
-            _drop(display, mine, log=True)
+        if record is not None and not _own(record, mine):
             return
-        busy = _claimed_recently(display) or display_users(
-            display, exclude={os.getpid(), record["pid"]}
-        )
-        idle_checks = 0 if busy else idle_checks + 1
+        if not _server_alive(mine):
+            _drop(display, mine)
+            return
+        if record is None:
+            try:
+                with open(lock_path, "a") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    current = _read_record(display)
+                    if current is not None and not _own(current, mine):
+                        return
+                    if (current is None and _server_alive(mine)
+                        and _serves_display(display, mine["pid"])):
+                        _write_record(display, mine)
+            except OSError:
+                pass  # Keep watching and retry; unreadable state cannot justify stopping.
+            idle_checks = 0
+            time.sleep(CHECK_INTERVAL)
+            continue
+        idle = (not _claimed_recently(display) and _serves_display(display, mine["pid"])
+                and _display_idle(display))
+        idle_checks = idle_checks + 1 if idle else 0
         if idle_checks >= 2:
-            with open(os.path.join(_state_dir(), ".lock"), "w") as lock:
+            with open(lock_path, "a") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
-                # Re-check under the lock: a launch may have just claimed it, or another server taken the number.
                 if (not _claimed_recently(display) and _own(_read_record(display), mine)
-                        and not display_users(display, exclude={os.getpid(), record["pid"]})):
+                        and _serves_display(display, mine["pid"]) and _display_idle(display)):
                     stop_display(display)
                     return
             idle_checks = 0
@@ -499,15 +553,18 @@ def rearm_keepers() -> list[str]:
     re-armed displays. Used by ``cleanup``."""
     from .desktop import display_running
 
-    if _can_prune_shared_state():
-        with open(os.path.join(_state_dir(), ".lock"), "w") as lock:
+    lock_path = os.path.join(STATE_DIR, ".lock")
+    if not state_dir.may_change_state(lock_path):
+        return []
+    if state_dir.may_change_state():
+        with open(os.path.join(_state_dir(), ".lock"), "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             for name in os.listdir(STATE_DIR):
                 if name.endswith(".json"):
                     display = f":{name[:-5]}"
                     record = _read_record(display)
                     if not (record and _server_alive(record)) and not display_running(display):
-                        _forget(display)
+                        _forget(display, record)
     rearmed = []
     for display in managed_displays():
         if not _keeper_pids(display):
@@ -518,11 +575,16 @@ def rearm_keepers() -> list[str]:
 
 def main() -> None:
     """Entry point: ``python -m chrome_agent.virtual_display :N``."""
-    if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] != "--start"):
+    if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] not in ("--start", "--clients")):
         print("usage: python -m chrome_agent.virtual_display :N [--start]", file=sys.stderr)
         sys.exit(2)
     try:
-        if len(sys.argv) == 3:
+        if len(sys.argv) == 3 and sys.argv[2] == "--clients":
+            count = _query_client_count(sys.argv[1])
+            if count is None:
+                sys.exit(1)
+            print(count)
+        elif len(sys.argv) == 3:
             start_and_keep(sys.argv[1])
         else:
             keep(sys.argv[1])

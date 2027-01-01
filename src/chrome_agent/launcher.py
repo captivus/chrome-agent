@@ -14,7 +14,7 @@ import subprocess
 import sys
 import tempfile
 
-from . import registry
+from . import state_dir
 from .connection import check_cdp_port
 from .registry import _profile_in_use, REGISTRY_PATH, InstanceInfo, allocate_port, register, cleanup
 from .registry import _load_registry, _resolve_path
@@ -34,9 +34,12 @@ _LAUNCH_LOCK_WAIT = 45.0
 async def _acquire_launch_lock() -> int | None:
     """Take the launch lock (a lock file in the session root); None if it
     cannot be had (unwritable root, or the wait ran out)."""
+    lock_path = os.path.join(_SESSION_ROOT, "launch.lock")
+    if not state_dir.may_change_state(lock_path):
+        raise PermissionError("Cannot lock browser profiles outside the visible chrome-agent state")
     try:
         os.makedirs(_SESSION_ROOT, exist_ok=True)
-        fd = os.open(os.path.join(_SESSION_ROOT, "launch.lock"), os.O_RDWR | os.O_CREAT, 0o664)
+        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o664)
     except OSError:
         return None
     deadline = asyncio.get_event_loop().time() + _LAUNCH_LOCK_WAIT
@@ -244,6 +247,12 @@ async def launch_browser(
                                  + ("--headless" if headless else "a virtual display"))
         workspace_target = choose(workspace, os.environ.get("DISPLAY"))
 
+    from .workspace import effective_profile
+
+    requested_profile = effective_profile(extra_args or []) or profile_dir or _SESSION_ROOT
+    if not state_dir.may_change_state(_SESSION_ROOT, _resolve_path(registry_path), requested_profile):
+        raise PermissionError("Cannot launch into shared chrome-agent state from this process view")
+
     virtual_display = None
     if display == "virtual" and not headless:
         from .virtual_display import acquire_display
@@ -324,6 +333,8 @@ async def launch_browser(
         from .audio import insert_chrome_args
         env = os.environ.copy()
         env.update(env_overrides or {})
+        if not state_dir.may_change_state():
+            env["CHROME_CONFIG_HOME"] = os.path.join(_SESSION_ROOT, "chrome-config")
         fp_profile = None
         fp_args = []
         if fingerprint is not None:
@@ -617,7 +628,7 @@ def cleanup_sessions(
 
     Returns the list of removed instance names from the registry.
     """
-    if not registry._can_prune_shared_state():
+    if not state_dir.may_change_state(_SESSION_ROOT, _resolve_path(registry_path)):
         # The orphan sweep also relies on PIDs from the host's process view.
         return []
 

@@ -9,6 +9,10 @@ import socket
 
 import pytest
 
+from isolation import require_cli_seal
+
+require_cli_seal()
+
 from chrome_agent import processes, snapcrypto, snapshot
 from chrome_agent.desktop import match_windows
 from chrome_agent.registry import allocate_port, register

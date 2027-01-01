@@ -16,7 +16,11 @@ all find it, where an environment variable would have to be set in each.
 """
 
 import os
+import socket
 import stat
+import sys
+import tempfile
+from pathlib import Path
 
 
 def _mine(path: str) -> bool:
@@ -59,7 +63,74 @@ def account_dir(shared: str, env: str) -> str:
     return own
 
 
-STATE_DIR = account_dir("/tmp/chrome-agent", "CHROME_AGENT_DIR")
+def _host_visible() -> bool:
+    if sys.platform != "linux":
+        return True
+    try:
+        if os.readlink("/proc/self/ns/pid") != "pid:[4026531836]":
+            return False
+        with socket.socket() as server, socket.socket() as client:
+            server.bind(("127.0.0.1", 0))
+            server.listen()
+            inode = str(os.fstat(server.fileno()).st_ino)
+            # The listener must appear in the initial PID namespace's init
+            # process's network table. A working private loopback isn't enough.
+            with open("/proc/1/net/tcp") as table:
+                if not any(len(fields) > 9 and fields[3] == "0A" and fields[9] == inode
+                           for fields in map(str.split, table)):
+                    return False
+            client.settimeout(1)
+            client.connect(server.getsockname())
+        with tempfile.TemporaryDirectory(prefix="ca-view-", dir="/tmp") as probe:
+            with socket.socket(socket.AF_UNIX) as server, socket.socket(socket.AF_UNIX) as client:
+                server.bind(os.path.join(probe, "socket"))
+                server.listen()
+                client.settimeout(1)
+                client.connect(server.getsockname())
+    except OSError:
+        return False
+    return True
+
+
+def private_state_root() -> Path:
+    """A namespace's own state, independent of the caller's environment."""
+    namespaces = [os.stat(f"/proc/self/ns/{kind}").st_ino for kind in ("pid", "net", "mnt")]
+    return Path("/tmp") / ("chrome-agent-private-" + "-".join(map(str, (os.getuid(), *namespaces))))
+
+
+def may_change_state(*paths: str | os.PathLike) -> bool:
+    """Allow shared writes only with a host view; otherwise only our private state."""
+    if _host_visible():
+        return True
+    if not paths:
+        return False
+    try:
+        root = private_state_root()
+        info = root.lstat()
+        return (
+            stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+            and stat.S_IMODE(info.st_mode) == 0o700
+            and all(Path(path).resolve().is_relative_to(root) for path in paths)
+        )
+    except (OSError, RuntimeError):
+        return False
+
+
+def scoped_state_dir(shared: str, env: str) -> str:
+    if chosen := os.environ.get(env):
+        return os.path.abspath(chosen)  # Explicit shared paths are still readable.
+    if may_change_state():
+        return account_dir(shared, env)
+    # No mutation of the shared state to set up a restricted caller's scope.
+    root = private_state_root()
+    root.mkdir(mode=0o700, exist_ok=True)
+    path = root / os.path.basename(shared)
+    if not may_change_state(path):
+        raise PermissionError(f"Cannot use private chrome-agent state at {root}")
+    return str(path)
+
+
+STATE_DIR = scoped_state_dir("/tmp/chrome-agent", "CHROME_AGENT_DIR")
 
 
 def port_range() -> tuple[int, int] | None:

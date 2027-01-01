@@ -16,6 +16,10 @@ import threading
 
 import pytest
 
+from isolation import require_cli_seal
+
+require_cli_seal()
+
 import chrome_agent.registry as registry_mod
 import chrome_agent.supervisor as supervisor_mod
 from chrome_agent.cdp_client import CDPClient, get_ws_url

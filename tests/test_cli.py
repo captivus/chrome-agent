@@ -12,11 +12,16 @@ import sys
 
 import pytest
 
+from isolation import require_cli_seal
 
-def _run_cli(*args: str) -> subprocess.CompletedProcess:
+require_cli_seal()
+
+
+def _run_cli(cli_env, *args: str) -> subprocess.CompletedProcess:
     """Run chrome-agent CLI as a subprocess."""
     return subprocess.run(
         [sys.executable, "-m", "chrome_agent", *args],
+        env=cli_env,
         capture_output=True,
         text=True,
         timeout=15,
@@ -28,45 +33,45 @@ def _run_cli(*args: str) -> subprocess.CompletedProcess:
 # ---------------------------------------------------------------------------
 
 
-def test_no_arguments():
+def test_no_arguments(cli_env):
     """No arguments shows usage text."""
-    result = _run_cli()
+    result = _run_cli(cli_env)
     assert result.returncode == 0
     assert "chrome-agent" in result.stdout.lower()
 
 
-def test_help_flag():
+def test_help_flag(cli_env):
     """--help shows usage text."""
-    result = _run_cli("--help")
+    result = _run_cli(cli_env, "--help")
     assert result.returncode == 0
     assert "chrome-agent" in result.stdout.lower()
 
 
-def test_version_flag():
+def test_version_flag(cli_env):
     """--version prints 'chrome-agent <version>' and exits 0."""
-    result = _run_cli("--version")
+    result = _run_cli(cli_env, "--version")
     assert result.returncode == 0
     assert result.stdout.lower().startswith("chrome-agent")
     assert re.search(r"\d+\.\d+", result.stdout), f"no version number in: {result.stdout!r}"
 
 
-def test_version_short_flag():
+def test_version_short_flag(cli_env):
     """-V is an alias for --version."""
-    result = _run_cli("-V")
+    result = _run_cli(cli_env, "-V")
     assert result.returncode == 0
     assert re.search(r"\d+\.\d+", result.stdout), f"no version number in: {result.stdout!r}"
 
 
-def test_unknown_command():
+def test_unknown_command(cli_env):
     """Unknown non-dot command gives helpful error."""
-    result = _run_cli("foobar")
+    result = _run_cli(cli_env, "foobar")
     assert result.returncode == 1
     assert "error" in result.stderr.lower()
 
 
-def test_cleanup():
+def test_cleanup(cli_env):
     """Cleanup command runs without error."""
-    result = _run_cli("cleanup")
+    result = _run_cli(cli_env, "cleanup")
     assert result.returncode == 0
 
 
@@ -75,9 +80,9 @@ def test_cleanup():
 # ---------------------------------------------------------------------------
 
 
-def test_status():
+def test_status(cli_env):
     """Status command runs without error."""
-    result = _run_cli("status")
+    result = _run_cli(cli_env, "status")
     assert result.returncode == 0
 
 
@@ -86,14 +91,14 @@ def test_status():
 # ---------------------------------------------------------------------------
 
 
-def test_help_no_args():
+def test_help_no_args(cli_env):
     """Help with no args shows domains or usage."""
-    result = _run_cli("help")
+    result = _run_cli(cli_env, "help")
     assert result.returncode == 0
     assert len(result.stdout) > 0
 
 
-def test_help_domain_query():
+def test_help_domain_query(cli_env):
     """help <Domain> (no instance named) shows real domain detail, never the usage banner.
 
     The dispatch bug: `help Page` silently degraded to the static usage banner
@@ -103,7 +108,7 @@ def test_help_domain_query():
     error (exit 1, no traceback), not the banner. Asserting only returncode == 0
     (the prior test) passed on the bug, since the banner also exits 0.
     """
-    result = _run_cli("help", "Page")
+    result = _run_cli(cli_env, "help", "Page")
     if result.returncode == 0:
         assert "Domain: Page" in result.stdout, f"expected Page domain detail, got:\n{result.stdout!r}"
         assert "Operational commands:" not in result.stdout, "degraded to the usage banner"
@@ -113,9 +118,9 @@ def test_help_domain_query():
         assert "browser" in result.stderr.lower()
 
 
-def test_help_method_query():
+def test_help_method_query(cli_env):
     """help <Domain.method> (no instance named) shows method detail, never the usage banner."""
-    result = _run_cli("help", "Page.navigate")
+    result = _run_cli(cli_env, "help", "Page.navigate")
     if result.returncode == 0:
         assert "Page.navigate" in result.stdout
         assert "Parameters:" in result.stdout
@@ -153,17 +158,17 @@ def test_help_query_no_browser_clean_error(monkeypatch, capsys):
 # ---------------------------------------------------------------------------
 
 
-def test_target_url_mutual_exclusivity():
+def test_target_url_mutual_exclusivity(cli_env):
     """--target and --url together produces error."""
-    result = _run_cli("--target", "ABC", "--url", "test.com", "mysite", "Page.navigate", '{"url": "x"}')
+    result = _run_cli(cli_env, "--target", "ABC", "--url", "test.com", "mysite", "Page.navigate", '{"url": "x"}')
     assert result.returncode == 1
     assert "only one target selector" in result.stderr.lower()
     assert "--target, --url" in result.stderr
 
 
-def test_explicit_target_selectors_are_mutually_exclusive():
+def test_explicit_target_selectors_are_mutually_exclusive(cli_env):
     """The explicit selectors join the same exclusivity rule as --target/--url."""
-    result = _run_cli(
+    result = _run_cli(cli_env,
         "--target-id", "ABC", "--target-index", "1", "mysite", "Page.navigate", '{"url": "x"}'
     )
     assert result.returncode == 1
@@ -186,14 +191,14 @@ def test_extract_flags_maps_each_selector_to_its_resolution():
 # ---------------------------------------------------------------------------
 
 
-def test_malformed_json():
+def test_malformed_json(cli_env):
     """Malformed JSON params produces clear error."""
-    result = _run_cli("someinstance", "Page.navigate", "{bad json}")
+    result = _run_cli(cli_env, "someinstance", "Page.navigate", "{bad json}")
     assert result.returncode == 1
     assert "error" in result.stderr.lower()
 
 
-def test_unknown_instance_one_shot_clean_error():
+def test_unknown_instance_one_shot_clean_error(cli_env):
     """An unknown instance name in a one-shot emits a clean Error:, not a traceback.
 
     Regression: _run_cdp_one_shot resolved the instance with lookup() but did not
@@ -207,7 +212,7 @@ def test_unknown_instance_one_shot_clean_error():
     traceback, so asserting only on exit code or on "not found" would pass on the
     bug. The traceback check is what makes this test able to fail on the defect.
     """
-    result = _run_cli(
+    result = _run_cli(cli_env,
         "definitely-not-a-real-instance-xyz",
         "Runtime.evaluate",
         '{"expression": "1+1", "returnByValue": true}',
@@ -221,7 +226,7 @@ def test_unknown_instance_one_shot_clean_error():
     assert "not found" in result.stderr.lower()
 
 
-def test_unknown_instance_stop_target_clean_error():
+def test_unknown_instance_stop_target_clean_error(cli_env):
     """stop <unknown> --target N emits a clean Error:, not a traceback.
 
     Same error class as the one-shot path: _run_stop's target-resolution branch
@@ -229,7 +234,7 @@ def test_unknown_instance_stop_target_clean_error():
     uncaught traceback. Swept and fixed alongside the one-shot path so the whole
     error class -- not just the first reported instance -- is closed.
     """
-    result = _run_cli("stop", "definitely-not-a-real-instance-xyz", "--target", "1")
+    result = _run_cli(cli_env, "stop", "definitely-not-a-real-instance-xyz", "--target", "1")
     combined = result.stdout + result.stderr
     assert result.returncode == 1
     assert "Traceback" not in combined, f"uncaught traceback leaked:\n{combined}"
@@ -366,9 +371,9 @@ def test_launch_chrome_not_found_clean_error(monkeypatch, capsys):
 # ---------------------------------------------------------------------------
 
 
-def test_bare_cdp_method():
+def test_bare_cdp_method(cli_env):
     """Bare CDP method (no instance name) routes correctly."""
-    result = _run_cli("Runtime.evaluate", '{"expression": "1+1", "returnByValue": true}')
+    result = _run_cli(cli_env, "Runtime.evaluate", '{"expression": "1+1", "returnByValue": true}')
     # Either succeeds (auto-selects sole instance) or fails with clear error
     assert result.returncode in (0, 1)
     if result.returncode == 0:
@@ -689,9 +694,9 @@ def test_stop_target_id_flag_closes_only_that_tab(tmp_path, monkeypatch, capsys)
     assert "Closed tab 4BFB52B7" in capsys.readouterr().out
 
 
-def test_stop_help_names_the_tab_flag():
+def test_stop_help_names_the_tab_flag(cli_env):
     """The usage text shows the flag form for closing a tab, not a bare TARGET."""
-    result = _run_cli("--help")
+    result = _run_cli(cli_env, "--help")
     assert "stop <instance> --target-id ID" in result.stdout
     assert "stop <instance> [TARGET]" not in result.stdout
 
@@ -762,9 +767,9 @@ def test_pattern_first_arg_routes_as_instance_not_method(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_completions_zsh_prints_a_loadable_completion():
+def test_completions_zsh_prints_a_loadable_completion(cli_env):
     """`completions zsh` prints the packaged completion, compdef header first."""
-    result = _run_cli("completions", "zsh")
+    result = _run_cli(cli_env, "completions", "zsh")
 
     assert result.returncode == 0
     assert result.stdout.startswith("#compdef chrome-agent")
@@ -772,7 +777,7 @@ def test_completions_zsh_prints_a_loadable_completion():
     assert "compdef _chrome-agent chrome-agent" in result.stdout
 
 
-def test_completions_zsh_is_valid_zsh():
+def test_completions_zsh_is_valid_zsh(cli_env):
     """The shipped completion parses as zsh -- a syntax error would ship broken.
 
     Guards the file that every user's shell sources; a typo in it is invisible
@@ -782,7 +787,7 @@ def test_completions_zsh_is_valid_zsh():
     if zsh is None:
         pytest.skip("zsh not installed")
 
-    script = _run_cli("completions", "zsh").stdout
+    script = _run_cli(cli_env, "completions", "zsh").stdout
     check = subprocess.run([zsh, "-n"], input=script, capture_output=True, text=True, timeout=15)
 
     assert check.returncode == 0, f"zsh -n rejected the completion:\n{check.stderr}"

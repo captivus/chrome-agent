@@ -14,71 +14,39 @@ from pathlib import Path
 
 import pytest
 
-def _test_root() -> Path:
-    if not sys.platform.startswith("linux"):
-        return Path(tempfile.mkdtemp(prefix="chrome-agent-tests-")).resolve()
-
-    root = Path("/tmp/chrome-agent-test-state")
-    try:
-        mounts = [
-            (fields.split()[4], info.split()[0])
-            for line in Path("/proc/self/mountinfo").read_text().splitlines()
-            for fields, info in (line.split(" - ", 1),)
-        ]
-        tmp = os.stat("/tmp")
-        parent_tmp = os.environ.get("CHROME_AGENT_TEST_PARENT_TMP")
-        private_tmp = (
-            parent_tmp and parent_tmp != f"{tmp.st_dev}:{tmp.st_ino}"
-            and ("/tmp", "tmpfs") in mounts
-            and not any(mount.startswith("/tmp/") for mount, _ in mounts)
-        )
-        isolated = all(
-            os.environ.get(f"CHROME_AGENT_TEST_PARENT_{kind.upper()}NS")
-            and os.environ[f"CHROME_AGENT_TEST_PARENT_{kind.upper()}NS"]
-            != os.readlink(f"/proc/self/ns/{kind}")
-            for kind in ("pid", "net")
-        )
-    except (OSError, ValueError, IndexError):
-        private_tmp = isolated = False
-
-    if os.environ.get("CHROME_AGENT_TEST_SEAL") != str(root) or not (private_tmp and isolated):
-        pytest.exit("Run Linux tests with tests/isolated.sh, which isolates /tmp, PIDs and sockets.", returncode=4)
-    return root
+from isolation import linux_seal_root, private_test_environment
 
 
-def _configure_test_state(root: Path) -> None:
-    settings = {
-        "CHROME_AGENT_DIR": root / "registry",
-        "CHROME_AGENT_DISPLAY_DIR": root / "displays",
-        "XDG_STATE_HOME": root / "state",
-        "XDG_DATA_HOME": root / "data",
-        "XDG_CONFIG_HOME": root / "config",
-        "XDG_CACHE_HOME": root / "cache",
-        "XDG_RUNTIME_DIR": root / "runtime",
-        "CHROME_CONFIG_HOME": root / "config",
-        "HOME": root / "home",
-        "TMPDIR": root / "tmp",
-        "TEMP": root / "tmp",
-        "TMP": root / "tmp",
-    }
-    for key in ("CHROME_AGENT_DIR", "CHROME_AGENT_DISPLAY_DIR"):
+if sys.platform.startswith("linux"):
+    private = linux_seal_root()
+    for key, leaf in (("CHROME_AGENT_DIR", "registry"), ("CHROME_AGENT_DISPLAY_DIR", "displays")):
         configured = os.environ.get(key)
-        if configured and Path(configured).resolve() != settings[key]:
+        if configured and Path(configured).resolve() != private / "suite" / leaf:
             pytest.exit(f"Refusing to use {key} outside this run's private test state.", returncode=4)
-    if root.resolve() != root or any(folder.is_symlink() for folder in settings.values()):
-        pytest.exit("Refusing linked test state directories.", returncode=4)
-
-    for key, folder in settings.items():
-        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-        os.environ[key] = str(folder)
-    if sys.platform == "win32":
-        os.environ["USERPROFILE"] = str(settings["HOME"])
-    tempfile.tempdir = str(settings["TMPDIR"])
+    private.mkdir(mode=0o700, exist_ok=True)
+    os.environ.update(private_test_environment(private / "suite"))
+    home = private / "home"
+    temp = private / "tmp"
+    for folder in (home, temp):
+        folder.mkdir(mode=0o700, exist_ok=True)
+    os.environ.update(HOME=str(home), TMPDIR=str(temp), TEMP=str(temp), TMP=str(temp))
+    tempfile.tempdir = str(temp)
     for key in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "PULSE_SERVER", "DBUS_SESSION_BUS_ADDRESS"):
         os.environ.pop(key, None)
 
 
-_configure_test_state(_test_root())
+@pytest.fixture
+def cli_env(tmp_path):
+    """Build subprocess settings from scratch so the caller's roots are never inherited."""
+    root = tmp_path.resolve() / "cli"
+    child = {**os.environ, **private_test_environment(root)}
+    for folder in ("home", "tmp"):
+        (root / folder).mkdir(mode=0o700, exist_ok=True)
+    child.update(HOME=str(root / "home"), TMPDIR=str(root / "tmp"), TMP=str(root / "tmp"), TEMP=str(root / "tmp"))
+    if sys.platform == "win32":
+        child["USERPROFILE"] = child["HOME"]
+    return child
+
 
 # Import only after setting both roots. Imports capture the paths, and CLI
 # subprocesses and display keepers inherit the same isolated environment.

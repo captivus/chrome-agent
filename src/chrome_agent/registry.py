@@ -19,7 +19,6 @@ import os
 import re
 import shutil
 import socket
-import sys
 import tempfile
 import threading
 from dataclasses import dataclass
@@ -27,6 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import processes
+from . import state_dir
 from .state_dir import STATE_DIR
 from .utils import (
     GONE,
@@ -206,6 +206,8 @@ def _load_registry(registry_path: str) -> dict:
 
 def _save_registry(registry: dict, registry_path: str) -> None:
     """Save the registry atomically via temp-file-and-rename."""
+    if not state_dir.may_change_state(registry_path):
+        raise PermissionError("Cannot write the registry outside the visible chrome-agent state")
     os.makedirs(os.path.dirname(registry_path), exist_ok=True)
     # A temp file of its own: concurrent launches each save, and a shared
     # name let one rename the other's file away (FileNotFoundError).
@@ -244,6 +246,8 @@ def _registry_lock(registry_path: str):
     could see them, and their names were handed out again. Re-entrant within
     a process. Degrades to no lock where flock is unavailable.
     """
+    if not state_dir.may_change_state(registry_path, registry_path + ".lock"):
+        raise PermissionError("Cannot lock the registry outside the visible chrome-agent state")
     with _registry_locks_guard:
         state = _registry_locks.setdefault(registry_path, [threading.RLock(), 0, None])
     with state[0]:
@@ -923,7 +927,14 @@ def stop(
     import asyncio
 
     path = _resolve_path(registry_path)
+    if not state_dir.may_change_state(path):
+        return f"{instance_name} is outside the visible chrome-agent state; left alone"
+    entry = _load_registry(path).get(instance_name)
+    if entry is not None and not state_dir.may_change_state(entry.get("user_data_dir") or path):
+        return f"{instance_name} is outside the visible chrome-agent state; left alone"
     info = lookup(instance_name=instance_name, registry_path=registry_path)
+    if not state_dir.may_change_state(info.user_data_dir or path):
+        return f"{instance_name} is outside the visible chrome-agent state; left alone"
 
     if not info.alive:
         # Already dead -- just clean up the registry entry
@@ -1017,6 +1028,8 @@ def _forget(info: InstanceInfo, path: str) -> None:
     When the name is gone or belongs to a newer browser, nothing is touched:
     whoever freed the name has removed the profile.
     """
+    if not state_dir.may_change_state(path, info.user_data_dir or path):
+        return
     with _editing_registry(path) as registry:
         if not _same_browser(registry.get(info.name), vars(info)):
             return
@@ -1034,6 +1047,8 @@ def _remove_session_dir(session_dir: str) -> None:
     a few seconds until the directory is actually gone.
     """
     import time
+    if not state_dir.may_change_state(session_dir):
+        return
     for _ in range(20):
         if not os.path.exists(session_dir):
             return
@@ -1061,7 +1076,7 @@ def deregister(
     """
     path = _resolve_path(registry_path)
     known = _load_registry(path).get(instance_name)
-    if known is None:
+    if known is None or not state_dir.may_change_state(path, known.get("user_data_dir") or path):
         return False
     if not _gone_within(known.get("pid") or 0, known.get("pid_start"), known.get("user_data_dir", ""), _CLOSE_SECONDS):
         logger.warning("%s closed its port but still runs; its profile is kept", instance_name)
@@ -1080,19 +1095,6 @@ def deregister(
     return True
 
 
-def _can_prune_shared_state() -> bool:
-    """Whether missing processes can be used to prune the shared registry and profiles."""
-    if sys.platform != "linux":
-        return True
-    try:
-        pid_namespace = os.readlink("/proc/self/ns/pid")
-    except OSError:
-        return False
-    # Linux reserves PID_NS_INIT_INO (0xEFFFFFFC) for its initial PID namespace.
-    # PID 1's command name cannot distinguish a container from the host.
-    return pid_namespace == "pid:[4026531836]"
-
-
 def cleanup(
     registry_path: str | None = None,
 ) -> list[str]:
@@ -1100,15 +1102,14 @@ def cleanup(
 
     Returns the list of removed instance names.
     """
-    if not _can_prune_shared_state():
-        # A sandbox can share the registry while seeing neither the host
-        # browser's PID nor its listener. Their absence cannot prove it exited.
-        return []
-
     path = _resolve_path(registry_path)
+    if not state_dir.may_change_state(path):
+        return []
     removed = []
     with _editing_registry(path) as registry:
         for name, entry in list(registry.items()):
+            if not state_dir.may_change_state(entry.get("user_data_dir") or path):
+                continue
             if not _instance_is_alive(
                 entry["pid"],
                 entry["port"],

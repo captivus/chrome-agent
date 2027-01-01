@@ -313,7 +313,7 @@ def test_cleanup_removes_stale(tmp_path, monkeypatch):
     """Cleanup removes dead instances and their session directories on the host."""
     from chrome_agent import registry
 
-    monkeypatch.setattr(registry, "_can_prune_shared_state", lambda: True)
+    monkeypatch.setattr(registry.state_dir, "_host_visible", lambda: True)
     monkeypatch.setattr(registry, "_listening_sockets", lambda: [])
     reg_path = str(tmp_path / "registry.json")
     session_dir = str(tmp_path / "stale-session")
@@ -340,54 +340,35 @@ def test_cleanup_removes_stale(tmp_path, monkeypatch):
     assert not os.path.exists(session_dir)
 
 
-@pytest.mark.parametrize("namespace", ["pid:[4026531836]", "pid:[4026534321]", None])
-def test_cleanup_checks_kernel_pid_namespace(tmp_path, monkeypatch, namespace):
-    """Missing processes in a child namespace cannot justify deleting shared state."""
-    from chrome_agent import launcher, registry
+def test_hidden_host_registry_cannot_be_pruned_or_stopped(tmp_path, monkeypatch):
+    from chrome_agent import launcher, registry, state_dir
 
-    path = tmp_path / "registry.json"
-    tracked = tmp_path / "session-tracked"
-    untracked = tmp_path / "session-untracked"
-    tracked.mkdir()
-    untracked.mkdir()
-    register(
-        working_dir=str(tmp_path),
-        pid=99999999,
-        port_override=9600,
-        browser_version="",
-        user_data_dir=str(tracked),
-        registry_path=str(path),
-    )
+    private = tmp_path / "private"
+    private.mkdir(mode=0o700)
+    shared = tmp_path / "shared"
+    profile = shared / "session-real"
+    profile.mkdir(parents=True)
+    marker = profile / "marker"
+    marker.write_text("keep")
+    path = shared / "registry.json"
+    path.write_text(json.dumps({"example": {"port": 9300, "pid": 123, "user_data_dir": str(profile)}}))
     before = path.read_bytes()
-    monkeypatch.setattr(launcher, "_SESSION_ROOT", str(tmp_path))
-    monkeypatch.setattr(launcher, "REGISTRY_PATH", str(path))
-    real_readlink = os.readlink
+    monkeypatch.setattr(state_dir, "_host_visible", lambda: False)
+    monkeypatch.setattr(state_dir, "private_state_root", lambda: private)
+    monkeypatch.setattr(launcher, "_SESSION_ROOT", str(shared))
+    monkeypatch.setattr(registry, "_instance_is_alive", lambda *a, **kw: pytest.fail("host liveness was judged"))
 
-    def readlink(path, *args, **kwargs):
-        if path != "/proc/self/ns/pid":
-            return real_readlink(path, *args, **kwargs)
-        if namespace is None:
-            raise PermissionError(path)
-        return namespace
+    assert cleanup(registry_path=str(path)) == []
+    assert launcher.cleanup_sessions(registry_path=str(path)) == []
+    assert "left alone" in registry.stop("example", registry_path=str(path))
+    assert path.read_bytes() == before and marker.read_text() == "keep"
+    assert not path.with_suffix(".json.lock").exists()
 
-    monkeypatch.setattr(registry.sys, "platform", "linux")
-    monkeypatch.setattr(os, "readlink", readlink)
-    monkeypatch.setattr(registry, "_listening_sockets", lambda: [])
-    monkeypatch.setattr(registry, "_profile_in_use", lambda _: None)
-    monkeypatch.setattr(launcher, "_profile_in_use", lambda _: None)
-
-    if namespace == "pid:[4026531836]":
-        assert len(cleanup(registry_path=str(path))) == 1
-        assert json.loads(path.read_bytes()) == {}
-        assert not tracked.exists()
-        assert launcher.cleanup_sessions(registry_path=str(path)) == []
-        assert not untracked.exists()
-    else:
-        assert cleanup(registry_path=str(path)) == []
-        assert launcher.cleanup_sessions(registry_path=str(path)) == []
-        assert path.read_bytes() == before
-        assert tracked.is_dir()
-        assert untracked.is_dir()
+    own = private / "registry.json"
+    register(str(private), 456, "", str(private / "session-own"), port_override=9301,
+             registry_path=str(own), name_override="mine")
+    assert set(json.loads(own.read_text())) == {"mine"}
+    assert path.read_bytes() == before
 
 
 def test_cleanup_preserves_live(tmp_path):

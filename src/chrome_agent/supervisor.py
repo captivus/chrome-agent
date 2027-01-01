@@ -269,6 +269,10 @@ def _record_owner_stop(name: str, registry_path: str | None, owner: dict | None 
     path = _resolve_path(registry_path)
     if owner is None:
         owner = (_load_registry(path).get(name) or {}).get("owner")
+    from .state_dir import may_change_state
+
+    if not may_change_state(path):
+        return
     owner = owner or {}
     try:
         with open(os.path.join(os.path.dirname(path), "owner-stops.log"), "a") as f:
@@ -350,6 +354,12 @@ async def _supervise_connection(
             )
             strikes = strikes + 1 if gone else 0
             if strikes >= 2:
+                from .registry import _resolve_path
+                from .state_dir import may_change_state
+
+                path = _resolve_path(registry_path)
+                if not may_change_state(path, user_data_dir or path):
+                    return
                 _record_owner_stop(name, registry_path, memory.get("owner"))
                 try:
                     if ours:
@@ -434,6 +444,12 @@ async def run_supervisor(
     that happens to serve the port, or a different entry that reuses the name.
     """
     from .registry import _load_registry, _resolve_path, deregister
+
+    from .state_dir import may_change_state
+
+    path = _resolve_path(registry_path)
+    if not may_change_state(path, user_data_dir or path):
+        return
 
     # Compute the border host id / script ONCE so reconnects reuse the same
     # randomized host id and the overlay's idempotent guard suppresses redraws.

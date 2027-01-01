@@ -818,6 +818,10 @@ def save_instance(
     once the new one is written."""
     from .registry import REGISTRY_PATH, _load_registry, _registry_lock, _same_browser, _save_registry
 
+    from .state_dir import may_change_state
+
+    if stop and not may_change_state(REGISTRY_PATH, plan.registered_dir, plan.profile_dir):
+        raise SnapshotError("Cannot stop a browser outside the visible chrome-agent state")
     key = get_key(create=True)
     live = asyncio.run(_capture_live(plan.port, plan.name, quiet=bool(plan.launch.get("quiet_page"))))
     on_virtual = "virtual_display" in plan.launch
@@ -1232,8 +1236,15 @@ def restore_version(
         raise SnapshotError(f"cannot restore {version.ref}: {problem}")
 
     warnings = []
+    from .state_dir import may_change_state
+
+    override = state.get("profile_override")
+    if not may_change_state(_SESSION_ROOT, override or _SESSION_ROOT):
+        raise SnapshotError("Cannot restore into a profile outside the visible chrome-agent state")
     virtual = launch.get("virtual_display")
     if virtual and not desktops.display_running(virtual["display"]):
+        if not may_change_state():
+            raise SnapshotError("Cannot start a saved external X display from this process view")
         if not desktops.start_display(virtual["server"], virtual["display"]):
             raise SnapshotError(
                 f"cannot restore {version.ref}: started {shlex.join(virtual['server'])} "
@@ -1254,7 +1265,6 @@ def restore_version(
             f"an older Chrome may refuse a newer profile"
         )
 
-    override = state.get("profile_override")
     os.makedirs(_SESSION_ROOT, exist_ok=True)
     if override:
         if os.path.isdir(override) and os.listdir(override):

@@ -28,6 +28,7 @@ import signal
 import time
 from dataclasses import asdict, dataclass, field
 
+from . import state_dir
 from .state_dir import STATE_DIR
 from .utils import process_is_ours, process_start_time, runs_beside_us
 
@@ -217,6 +218,8 @@ def stop_unregistered(browser: UnregisteredBrowser, *, session_root: str = SESSI
     name. Every process is re-verified (pid + start time + argv) right before
     it is signalled. The profile directory is removed once the browser is gone.
     """
+    if not state_dir.may_change_state(browser.user_data_dir):
+        return f"pid {browser.pid} is outside the visible chrome-agent state; left alone"
     if not _still_same(browser):
         return f"pid {browser.pid} is no longer the browser on {browser.user_data_dir}; left alone"
     notes = []

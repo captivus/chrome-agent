@@ -488,7 +488,7 @@ async def _run_launch(args: list[str]) -> None:
             quiet_page=quiet_page,
             **({"workspace": workspace} if workspace is not None else {}),
         )
-    except (BrowserNotFoundError, RuntimeError, TimeoutError) as exc:  # incl. VirtualDisplayError, WorkspaceError
+    except (BrowserNotFoundError, RuntimeError, TimeoutError, PermissionError) as exc:  # incl. VirtualDisplayError, WorkspaceError
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
 

@@ -14,12 +14,11 @@ if [ "$(uname -s)" != Linux ] || ! command -v bwrap >/dev/null || [ ! -x "$pytho
     exit 2
 fi
 
-exec bwrap --unshare-all --die-with-parent --new-session --ro-bind / / \
+origin=$(mktemp -d /tmp/chrome-agent-test-origin.XXXXXXXX)
+trap 'rmdir -- "$origin"' EXIT
+bwrap --unshare-all --die-with-parent --new-session --ro-bind / / \
     --dev /dev --tmpfs /dev/shm --proc /proc --tmpfs /run --tmpfs /tmp \
-    --setenv CHROME_AGENT_TEST_SEAL /tmp/chrome-agent-test-state \
-    --setenv CHROME_AGENT_TEST_PARENT_PIDNS "$(readlink /proc/self/ns/pid)" \
-    --setenv CHROME_AGENT_TEST_PARENT_NETNS "$(readlink /proc/self/ns/net)" \
-    --setenv CHROME_AGENT_TEST_PARENT_TMP "$(stat -c '%d:%i' /tmp)" \
+    --ro-bind "$origin" /run/chrome-agent-test-origin \
     --setenv PYTHONPATH "$root/src" --chdir "$root" \
     /bin/sh -eu -c '
         mkdir -m 1777 /tmp/.X11-unix

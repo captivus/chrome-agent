@@ -16,6 +16,10 @@ import tempfile
 
 import pytest
 
+from isolation import require_cli_seal
+
+require_cli_seal()
+
 from chrome_agent.connection import check_cdp_port
 from chrome_agent.launcher import (
     BrowserNotFoundError,
@@ -219,7 +223,7 @@ def test_cleanup_removes_stale_dirs(tmp_path, monkeypatch):
     """Removes session directories with no running Chrome process on the host."""
     from chrome_agent import launcher, registry
 
-    monkeypatch.setattr(registry, "_can_prune_shared_state", lambda: True)
+    monkeypatch.setattr(registry.state_dir, "_host_visible", lambda: True)
     monkeypatch.setattr(launcher, "_SESSION_ROOT", str(tmp_path))
     stale_dir = str(tmp_path / "session-stale-test")
     os.makedirs(stale_dir, exist_ok=True)
