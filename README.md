@@ -577,6 +577,8 @@ On Windows, the state folder is `.local\state\chrome-agent` in your home folder.
 
 ## Releasing (maintainer)
 
+On Linux, run the tests with `sh tests/isolated.sh` from the project root. The runner needs bubblewrap and the project's `.venv`. It gives the tests private browser and display state, processes, loopback and X sockets. Pass pytest arguments after the script name to select tests.
+
 Releases are cut from the project root with `release X.Y.Z` (or `release` for an interactive version prompt). The tool bumps `pyproject.toml`, commits, tags, pushes -- which triggers the PyPI publish workflow via GitHub Actions Trusted Publishing. Release notes auto-generate from commit messages between tags, so commits should read well as changelog entries.
 
 ## License

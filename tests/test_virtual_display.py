@@ -517,7 +517,8 @@ def _sleeper():
         if process_start_time(pid=p.pid):
             break
         time.sleep(0.02)
-    return p, {"display": ":151", "pid": p.pid, "start": process_start_time(pid=p.pid), "argv": ["Xvfb"], "ready": True}
+    return p, {"display": ":151", "pid": p.pid, "start": process_start_time(pid=p.pid),
+               "pidns": vd._pid_namespace(), "argv": ["Xvfb"], "ready": True}
 
 
 def test_a_keeper_never_touches_a_server_that_took_its_number_later(display_dir, monkeypatch):
@@ -540,6 +541,44 @@ def test_a_keeper_never_touches_a_server_that_took_its_number_later(display_dir,
     finally:
         for p in (old, new):
             p.kill(); p.wait()
+
+
+def test_keeper_repairs_a_missing_record_without_stopping_its_clients(display_dir, monkeypatch):
+    display = ":151"
+    mine = {"display": display, "pid": 123, "start": "456", "pidns": "pid:[100]", "ready": True}
+    class EndOfPoll(Exception):
+        pass
+
+    def end_of_poll(_):
+        raise EndOfPoll
+
+    with monkeypatch.context() as m:
+        m.setattr(vd, "_server_alive", lambda record: record == mine)
+        m.setattr(vd, "display_users", lambda *a, **kw: [789])
+        m.setattr(vd.os, "kill", lambda *a: pytest.fail("a missing record must not signal Xvfb"))
+        m.setattr(vd.time, "sleep", end_of_poll)
+        with pytest.raises(EndOfPoll):
+            vd.keep(display, mine)
+    assert vd._read_record(display) == mine
+
+
+@pytest.mark.parametrize("namespace", [None, "pid:[200]"])
+def test_child_cannot_prune_stop_or_reuse_a_host_display(display_dir, monkeypatch, namespace):
+    display = ":151"
+    record = {"display": display, "pid": 123, "start": "456", "pidns": namespace, "ready": True}
+    vd._write_record(display, record)
+    vd.claim(display)
+    monkeypatch.setattr(vd, "_can_prune_shared_state", lambda: False)
+    monkeypatch.setattr(vd, "_pid_namespace", lambda: "pid:[100]")
+    monkeypatch.setattr(vd, "process_is_ours", lambda **kw: pytest.fail("foreign PID must not be probed"))
+    monkeypatch.setattr(vd.os, "kill", lambda *a: pytest.fail("foreign Xvfb must not be signalled"))
+    monkeypatch.setattr("chrome_agent.desktop.display_running", lambda _: pytest.fail("foreign socket must not be probed"))
+
+    assert vd.rearm_keepers() == []
+    assert not vd.stop_display(display)
+    assert not vd._number_free(151)
+    assert vd._read_record(display) == record
+    assert os.path.exists(vd._claim_path(display))
 
 
 def test_a_pending_display_is_never_handed_out(display_dir, monkeypatch):

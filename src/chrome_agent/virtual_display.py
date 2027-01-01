@@ -27,7 +27,7 @@ before a browser connects.
 A launch *claims* the display (touches ``<n>.claim``) before starting Chrome;
 the keeper leaves a display alone for ``CLAIM_GRACE`` seconds after a claim, so
 a browser that is still starting is never pulled out from under. Each managed
-display is recorded in ``<n>.json`` (Xvfb's pid, start time and command line),
+display is recorded in ``<n>.json`` (Xvfb's PID, PID namespace, start time and command line),
 which is how ``status``, ``save`` and ``cleanup`` recognize one, and how
 ``cleanup`` re-arms a keeper that was killed.
 """
@@ -45,6 +45,8 @@ import subprocess
 import sys
 import time
 
+from .owner import _pid_namespace
+from .registry import _can_prune_shared_state
 from .state_dir import account_dir
 from .utils import process_is_ours, process_start_time
 
@@ -100,6 +102,12 @@ def _read_record(display: str) -> dict | None:
 
 
 def _server_alive(record: dict) -> bool:
+    namespace = record.get("pidns")
+    if namespace is not None:
+        if namespace != _pid_namespace() or not record.get("start"):
+            return False
+    elif not _can_prune_shared_state() or not record.get("start"):
+        return False  # A legacy PID is meaningful only in the host process view.
     if not process_is_ours(pid=record["pid"], expected_start=record.get("start")):
         return False
     # An exited Xvfb whose parent (a long-running launcher, e.g. a test run)
@@ -181,6 +189,7 @@ def claim(display: str) -> None:
 def _keeper_pids(display: str) -> list[int]:
     wanted = ["-m", "chrome_agent.virtual_display", f":{_number(display)}"]
     pids = []
+    namespace = _pid_namespace()
     for entry in os.listdir("/proc"):
         if not entry.isdigit():
             continue
@@ -191,7 +200,7 @@ def _keeper_pids(display: str) -> list[int]:
                 argv = [a.decode(errors="replace") for a in f.read().split(b"\0") if a]
         except OSError:
             continue
-        if argv[1:4] == wanted:
+        if argv[1:4] == wanted and namespace is not None and _pid_namespace(entry) == namespace:
             pids.append(int(entry))
     return pids
 
@@ -211,6 +220,11 @@ def _number_free(n: int) -> bool:
     moves on to the next number."""
     from .desktop import display_running
 
+    if not _can_prune_shared_state():
+        # A PID or socket hidden from this caller can still be in use on the host.
+        if any(os.path.lexists(path) for path in (_record_path(f":{n}"),
+                                                f"/tmp/.X{n}-lock", f"/tmp/.X11-unix/X{n}")):
+            return False
     return not display_running(f":{n}")
 
 
@@ -320,27 +334,27 @@ def _forget(display: str) -> None:
 def stop_display(display: str) -> bool:
     """Stop a managed display's Xvfb (verified by pid and start time)."""
     record = _read_record(display)
-    if not record:
+    if not record or not _server_alive(record):
         return False
+    try:
+        os.kill(record["pid"], signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    deadline = time.monotonic() + 5
+    while _server_alive(record) and time.monotonic() < deadline:
+        time.sleep(0.1)
     if _server_alive(record):
         try:
-            os.kill(record["pid"], signal.SIGTERM)
+            os.kill(record["pid"], signal.SIGKILL)
         except ProcessLookupError:
             pass
-        deadline = time.monotonic() + 5
-        while _server_alive(record) and time.monotonic() < deadline:
-            time.sleep(0.1)
-        if _server_alive(record):
-            try:
-                os.kill(record["pid"], signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-    _forget(display)
+    if _own(_read_record(display), record):
+        _forget(display)
     return True
 
 
 def _own(record: dict | None, mine: dict) -> bool:
-    return bool(record) and record.get("pid") == mine["pid"] and record.get("start") == mine["start"]
+    return record is not None and all(record.get(key) == mine.get(key) for key in ("pid", "start", "pidns"))
 
 
 def _drop(display: str, mine: dict, log: bool) -> None:
@@ -348,7 +362,7 @@ def _drop(display: str, mine: dict, log: bool) -> None:
     keeper never touches a later server's files (review of f2ba3c4)."""
     with open(os.path.join(_state_dir(), ".lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if not _own(_read_record(display), mine) and _read_record(display) is not None:
+        if not _own(_read_record(display), mine):
             return
         for path in (_record_path(display), _claim_path(display),
                      os.path.join(STATE_DIR, f"{_number(display)}.key"),
@@ -413,13 +427,15 @@ def start_and_keep(display: str) -> None:
         process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
     finally:
         log.close()
-    mine = {"display": display, "pid": process.pid, "start": process_start_time(pid=process.pid), "argv": argv,
+    mine = {"display": display, "pid": process.pid, "start": process_start_time(pid=process.pid),
+            "pidns": _pid_namespace(), "argv": argv,
             "started": time.time(), "keeper": os.getpid(), "ready": False}
     _write_record(display, mine)
     deadline = time.monotonic() + START_TIMEOUT
     while time.monotonic() < deadline and process.poll() is None:
         if display_running(display) and admit_own_account(display, key):
-            _write_record(display, dict(mine, ready=True))
+            mine["ready"] = True
+            _write_record(display, mine)
             break
         time.sleep(0.05)
     else:
@@ -446,12 +462,17 @@ def keep(display: str, mine: dict | None = None) -> None:
     while True:
         record = _read_record(display)
         if not _own(record, mine):
-            if record is None and _server_alive(mine):  # its record is gone but it runs: it is ours, so it is stopped
-                try:
-                    os.kill(mine["pid"], signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-            return
+            if record is not None or not _server_alive(mine):
+                return
+            # Losing metadata is not a reason to stop an X server. Restore the
+            # record only if it is still absent and the same server is alive.
+            with open(os.path.join(_state_dir(), ".lock"), "w") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                if os.path.lexists(_record_path(display)) or not _server_alive(mine):
+                    return
+                _write_record(display, mine)
+            idle_checks = 0
+            continue
         if not _server_alive(record):
             _drop(display, mine, log=True)
             return
@@ -463,7 +484,8 @@ def keep(display: str, mine: dict | None = None) -> None:
             with open(os.path.join(_state_dir(), ".lock"), "w") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 # Re-check under the lock: a launch may have just claimed it, or another server taken the number.
-                if not _claimed_recently(display) and _own(_read_record(display), mine):
+                if (not _claimed_recently(display) and _own(_read_record(display), mine)
+                        and not display_users(display, exclude={os.getpid(), record["pid"]})):
                     stop_display(display)
                     return
             idle_checks = 0
@@ -477,16 +499,15 @@ def rearm_keepers() -> list[str]:
     re-armed displays. Used by ``cleanup``."""
     from .desktop import display_running
 
-    try:
-        names = os.listdir(STATE_DIR)
-    except OSError:
-        names = []
-    for name in names:
-        if name.endswith(".json"):
-            display = f":{name[:-5]}"
-            record = _read_record(display)
-            if not (record and _server_alive(record)) and not display_running(display):
-                _forget(display)
+    if _can_prune_shared_state():
+        with open(os.path.join(_state_dir(), ".lock"), "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            for name in os.listdir(STATE_DIR):
+                if name.endswith(".json"):
+                    display = f":{name[:-5]}"
+                    record = _read_record(display)
+                    if not (record and _server_alive(record)) and not display_running(display):
+                        _forget(display)
     rearmed = []
     for display in managed_displays():
         if not _keeper_pids(display):
