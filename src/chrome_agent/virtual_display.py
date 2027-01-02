@@ -46,6 +46,7 @@ import sys
 import tempfile
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 
 from .registry import _can_prune_shared_state
 from .state_dir import account_dir
@@ -62,6 +63,7 @@ SCREEN = "1920x1080x24"
 CHECK_INTERVAL = 2.0
 CLAIM_GRACE = 30.0
 START_TIMEOUT = 10.0
+SCOPE_FAILURE_EXIT = 3
 CLIENT_QUERY_GRACE = 120.0
 
 logger = logging.getLogger(__name__)
@@ -243,7 +245,10 @@ def _start(n: int) -> dict | None:
         record = _read_record(display)
         if record and record.get("keeper") == keeper.pid and record.get("ready") and _server_alive(record):
             return record
-        if keeper.poll() is not None:
+        status = keeper.poll()
+        if status == SCOPE_FAILURE_EXIT:
+            raise VirtualDisplayError(f"could not verify a systemd scope for the virtual display keeper on {display}")
+        if status is not None:
             return None
         time.sleep(0.05)
     return None
@@ -434,6 +439,36 @@ def _serves_display(display: str, pid: int) -> bool:
         return False
 
 
+def _scope_keeper(display: str) -> None:
+    """Place only this keeper in a separate user scope before it starts Xvfb."""
+    if not _can_prune_shared_state():
+        return  # No host PID view, including the sealed test runner.
+    runtime = Path("/run/user") / str(os.getuid())
+    if not (runtime / "systemd/private").is_socket():
+        return  # No systemd user manager here.
+
+    pid = os.getpid()
+    unit = f"chrome-agent-display-{_number(display)}-{pid}.scope"
+    try:
+        subprocess.run([
+            "busctl", f"--address=unix:path={runtime / 'bus'}", "--timeout=2s", "call",
+            "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+            "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))",
+            unit, "fail", "3", "PIDs", "au", "1", str(pid),
+            "Description", "s", f"chrome-agent keeper for {display}",
+            "CollectMode", "s", "inactive-or-failed", "0",
+        ], capture_output=True, text=True, check=True, timeout=3)
+        # Starting the transient unit returns a job, so wait for placement.
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            if any(line.endswith(f"/{unit}") for line in Path("/proc/self/cgroup").read_text().splitlines()):
+                return
+            time.sleep(0.05)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise VirtualDisplayError(f"could not start systemd scope {unit}") from exc
+    raise VirtualDisplayError(f"keeper did not enter systemd scope {unit}")
+
+
 def start_and_keep(display: str) -> None:
     """Publish the display only when our Xvfb owns the socket and is ready."""
     number = _number(display)
@@ -446,6 +481,7 @@ def start_and_keep(display: str) -> None:
     if not _number_free(int(number)) or set(_keeper_pids(display)) - {os.getpid()}:
         return
 
+    _scope_keeper(display)
     staging = tempfile.mkdtemp(prefix=".xvfb-", dir=_state_dir())
     paths = (key_path, log_path, claim_path, record_path)
     staged = tuple(os.path.join(staging, os.path.basename(path)) for path in paths)
@@ -675,6 +711,9 @@ def main() -> None:
             start_and_keep(sys.argv[1])
         else:
             keep(sys.argv[1])
+    except VirtualDisplayError as exc:
+        print(exc, file=sys.stderr)
+        sys.exit(SCOPE_FAILURE_EXIT)
     except KeyboardInterrupt:
         pass
 

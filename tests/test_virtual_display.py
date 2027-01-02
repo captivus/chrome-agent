@@ -665,6 +665,38 @@ def test_a_failed_xvfb_start_publishes_no_numbered_files(display_dir, monkeypatc
     assert list(display_dir.iterdir()) == []
 
 
+def test_keeper_waits_until_it_has_entered_its_own_systemd_scope(monkeypatch):
+    pid = os.getpid()
+    unit = f"chrome-agent-display-152-{pid}.scope"
+    checks = iter(["0::/app.slice/launching.service\n", f"0::/app.slice/{unit}\n"])
+    requests = []
+    with monkeypatch.context() as m:
+        m.setattr(vd, "_can_prune_shared_state", lambda: True)
+        m.setattr(Path, "is_socket", lambda _: True)
+        m.setattr(Path, "read_text", lambda _: next(checks))
+        m.setattr(vd.subprocess, "run", lambda argv, **kwargs: requests.append(argv))
+        vd._scope_keeper(":152")
+    request, = requests
+    assert request[7:13] == ["StartTransientUnit", "ssa(sv)a(sa(sv))", unit, "fail", "3", "PIDs"]
+    assert request[13:16] == ["au", "1", str(pid)]
+    assert next(checks, None) is None
+
+
+def test_scope_setup_failure_leaves_no_display_files_and_does_not_spawn(display_dir, monkeypatch):
+    with monkeypatch.context() as m:
+        m.setattr(vd, "_can_prune_shared_state", lambda: True)
+        m.setattr(Path, "is_socket", lambda _: True)
+
+        def refuse(*args, **kwargs):
+            raise subprocess.CalledProcessError(1, args[0])
+
+        m.setattr(vd.subprocess, "run", refuse)
+        m.setattr(vd.subprocess, "Popen", lambda *args, **kwargs: pytest.fail("must not spawn Xvfb"))
+        with pytest.raises(vd.VirtualDisplayError, match="could not start systemd scope"):
+            vd.start_and_keep(":152")
+    assert not display_dir.exists()
+
+
 @pytest.mark.parametrize("damaged", [None, b"{broken", b"\xff"])
 @pytest.mark.parametrize("peer_repaired", [False, True])
 def test_keeper_repairs_missing_or_unreadable_metadata(display_dir, monkeypatch, damaged, peer_repaired):
