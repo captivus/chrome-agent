@@ -63,7 +63,7 @@ SCREEN = "1920x1080x24"
 CHECK_INTERVAL = 2.0
 CLAIM_GRACE = 30.0
 START_TIMEOUT = 10.0
-SCOPE_FAILURE_EXIT = 3
+SCOPE_TIMEOUT = 2.0
 CLIENT_QUERY_GRACE = 120.0
 
 logger = logging.getLogger(__name__)
@@ -240,15 +240,12 @@ def _start(n: int) -> dict | None:
     leaves nothing that no one will stop. Review of f2ba3c4."""
     display = f":{n}"
     keeper = _spawn_keeper(display, start=True)
-    deadline = time.monotonic() + START_TIMEOUT + 2
+    deadline = time.monotonic() + SCOPE_TIMEOUT + START_TIMEOUT + 2
     while time.monotonic() < deadline:
         record = _read_record(display)
         if record and record.get("keeper") == keeper.pid and record.get("ready") and _server_alive(record):
             return record
-        status = keeper.poll()
-        if status == SCOPE_FAILURE_EXIT:
-            raise VirtualDisplayError(f"could not verify a systemd scope for the virtual display keeper on {display}")
-        if status is not None:
+        if keeper.poll() is not None:
             return None
         time.sleep(0.05)
     return None
@@ -439,34 +436,60 @@ def _serves_display(display: str, pid: int) -> bool:
         return False
 
 
-def _scope_keeper(display: str) -> None:
-    """Place only this keeper in a separate user scope before it starts Xvfb."""
+def _keeper_scope_skip_reason() -> str | None:
     if not _can_prune_shared_state():
-        return  # No host PID view, including the sealed test runner.
-    runtime = Path("/run/user") / str(os.getuid())
-    if not (runtime / "systemd/private").is_socket():
-        return  # No systemd user manager here.
+        return "host PID namespace unavailable"
+    uid = os.getuid()
+    runtime = Path("/run/user") / str(uid)
+    try:
+        # Linux reserves these initial namespace inode numbers in linux/nsfs.h.
+        if (os.readlink("/proc/self/ns/mnt") != "mnt:[4026531832]"
+                or os.readlink("/proc/self/ns/net") != "net:[4026531833]"):
+            return "host mount or network namespace unavailable"
+        cgroups = Path("/proc/self/cgroup").read_text().splitlines()
+        if not any(f"/user@{uid}.service/" in line and line.endswith(".service") for line in cgroups):
+            return "the launcher is outside a systemd user service"
+        if not (runtime / "systemd/private").is_socket():
+            return "no systemd user manager"
+        if not (runtime / "bus").is_socket():
+            return "systemd user bus unavailable"
+    except OSError:
+        return "could not verify the host user service"
+    return None
 
+
+def _scope_keeper(display: str) -> str | None:
+    """Try once to move this keeper, and return a concise reason on fallback."""
+    reason = _keeper_scope_skip_reason()
+    if reason:
+        return reason
+    runtime = Path("/run/user") / str(os.getuid())
     pid = os.getpid()
     unit = f"chrome-agent-display-{_number(display)}-{pid}.scope"
+    deadline = time.monotonic() + SCOPE_TIMEOUT
     try:
         subprocess.run([
-            "busctl", f"--address=unix:path={runtime / 'bus'}", "--timeout=2s", "call",
+            "busctl", f"--address=unix:path={runtime / 'bus'}", f"--timeout={SCOPE_TIMEOUT}s", "call",
             "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
             "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))",
             unit, "fail", "3", "PIDs", "au", "1", str(pid),
             "Description", "s", f"chrome-agent keeper for {display}",
             "CollectMode", "s", "inactive-or-failed", "0",
-        ], capture_output=True, text=True, check=True, timeout=3)
+        ], capture_output=True, text=True, check=True, timeout=SCOPE_TIMEOUT)
         # Starting the transient unit returns a job, so wait for placement.
-        deadline = time.monotonic() + 2
         while time.monotonic() < deadline:
             if any(line.endswith(f"/{unit}") for line in Path("/proc/self/cgroup").read_text().splitlines()):
-                return
-            time.sleep(0.05)
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise VirtualDisplayError(f"could not start systemd scope {unit}") from exc
-    raise VirtualDisplayError(f"keeper did not enter systemd scope {unit}")
+                return None
+            time.sleep(max(0.0, min(0.05, deadline - time.monotonic())))
+    except FileNotFoundError:
+        return "busctl is unavailable"
+    except subprocess.TimeoutExpired:
+        return "systemd scope request timed out"
+    except subprocess.CalledProcessError:
+        return "systemd scope request failed"
+    except OSError:
+        return "could not verify systemd scope membership"
+    return "systemd scope membership was not verified within the deadline"
 
 
 def start_and_keep(display: str) -> None:
@@ -481,7 +504,7 @@ def start_and_keep(display: str) -> None:
     if not _number_free(int(number)) or set(_keeper_pids(display)) - {os.getpid()}:
         return
 
-    _scope_keeper(display)
+    scope_fallback = _scope_keeper(display)
     staging = tempfile.mkdtemp(prefix=".xvfb-", dir=_state_dir())
     paths = (key_path, log_path, claim_path, record_path)
     staged = tuple(os.path.join(staging, os.path.basename(path)) for path in paths)
@@ -504,6 +527,9 @@ def start_and_keep(display: str) -> None:
         with output as out:
             if not stat.S_ISREG(os.fstat(out.fileno()).st_mode):
                 return
+            if scope_fallback:
+                out.write(f"chrome-agent: keeper scope skipped: {scope_fallback}\n".encode())
+                out.flush()
             process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=out)
         mine = {"display": display, "pid": process.pid, "start": process_start_time(pid=process.pid),
                 "argv": argv, "started": time.time(), "keeper": os.getpid(), "ready": True,
@@ -711,9 +737,6 @@ def main() -> None:
             start_and_keep(sys.argv[1])
         else:
             keep(sys.argv[1])
-    except VirtualDisplayError as exc:
-        print(exc, file=sys.stderr)
-        sys.exit(SCOPE_FAILURE_EXIT)
     except KeyboardInterrupt:
         pass
 

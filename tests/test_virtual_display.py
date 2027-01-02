@@ -671,30 +671,45 @@ def test_keeper_waits_until_it_has_entered_its_own_systemd_scope(monkeypatch):
     checks = iter(["0::/app.slice/launching.service\n", f"0::/app.slice/{unit}\n"])
     requests = []
     with monkeypatch.context() as m:
-        m.setattr(vd, "_can_prune_shared_state", lambda: True)
-        m.setattr(Path, "is_socket", lambda _: True)
+        m.setattr(vd, "_keeper_scope_skip_reason", lambda: None)
         m.setattr(Path, "read_text", lambda _: next(checks))
         m.setattr(vd.subprocess, "run", lambda argv, **kwargs: requests.append(argv))
-        vd._scope_keeper(":152")
+        assert vd._scope_keeper(":152") is None
     request, = requests
     assert request[7:13] == ["StartTransientUnit", "ssa(sv)a(sa(sv))", unit, "fail", "3", "PIDs"]
     assert request[13:16] == ["au", "1", str(pid)]
     assert next(checks, None) is None
 
 
-def test_scope_setup_failure_leaves_no_display_files_and_does_not_spawn(display_dir, monkeypatch):
-    with monkeypatch.context() as m:
-        m.setattr(vd, "_can_prune_shared_state", lambda: True)
-        m.setattr(Path, "is_socket", lambda _: True)
+@pytest.mark.parametrize(("command", "reason"), [
+    (None, "busctl is unavailable"),
+    ("exit 1", "systemd scope request failed"),
+    ("exec /bin/sleep 10", "systemd scope request timed out"),
+])
+def test_scope_keeper_falls_back_when_scope_command_fails(tmp_path, monkeypatch, command, reason):
+    if command:
+        script = tmp_path / "busctl"
+        script.write_text(f"#!/bin/sh\n{command}\n")
+        script.chmod(0o700)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(vd, "_keeper_scope_skip_reason", lambda: None)
+    monkeypatch.setattr(vd, "SCOPE_TIMEOUT", 0.1)
+    assert vd._scope_keeper(":152") == reason
 
-        def refuse(*args, **kwargs):
-            raise subprocess.CalledProcessError(1, args[0])
 
-        m.setattr(vd.subprocess, "run", refuse)
-        m.setattr(vd.subprocess, "Popen", lambda *args, **kwargs: pytest.fail("must not spawn Xvfb"))
-        with pytest.raises(vd.VirtualDisplayError, match="could not start systemd scope"):
-            vd.start_and_keep(":152")
-    assert not display_dir.exists()
+@pytest.mark.parametrize(("same_namespace", "unit", "has_bus", "reason"), [
+    (False, "job.service", True, "host mount or network namespace unavailable"),
+    (True, "terminal.scope", True, "the launcher is outside a systemd user service"),
+    (True, "job.service", False, "systemd user bus unavailable"),
+    (True, "job.service", True, None),
+])
+def test_keeper_scope_eligibility(monkeypatch, same_namespace, unit, has_bus, reason):
+    monkeypatch.setattr(vd, "_can_prune_shared_state", lambda: True)
+    host = {"mnt": "mnt:[4026531832]", "net": "net:[4026531833]"}
+    monkeypatch.setattr(vd.os, "readlink", lambda path: host[path.rsplit("/", 1)[-1]] if same_namespace else "isolated")
+    monkeypatch.setattr(Path, "is_socket", lambda path: path.name != "bus" or has_bus)
+    monkeypatch.setattr(Path, "read_text", lambda _: f"0::/user@{os.getuid()}.service/app.slice/{unit}\n")
+    assert vd._keeper_scope_skip_reason() == reason
 
 
 @pytest.mark.parametrize("damaged", [None, b"{broken", b"\xff"])
