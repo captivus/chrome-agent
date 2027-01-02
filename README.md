@@ -584,6 +584,7 @@ Test modules that launch real browsers or the CLI also check their state roots w
 A running display keeper keeps the code it started with until its display next starts. A new keeper repairs a missing
 or unreadable display record. It checks connected X clients before idle shutdown. After two minutes of inconclusive
 client counts, it may use the previous process check only when its configured registry lists no browser on that display.
+The keeper records its idle shutdown decisions in `keeper-stops.log` in the display state directory.
 
 Follow-up boundaries for this fix
 

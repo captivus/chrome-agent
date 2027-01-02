@@ -44,6 +44,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime, timezone
 
 from .registry import _can_prune_shared_state
 from .state_dir import account_dir
@@ -546,22 +547,24 @@ def keep(display: str, mine: dict | None = None) -> None:
 
     unanswered_since = None
 
-    def idle() -> bool:
+    def idle_reason() -> str | None:
         nonlocal unanswered_since
         if _claimed_recently(display) or not _serves_display(display, mine["pid"]):
             unanswered_since = None
-            return False
+            return None
         clients = _client_count(display)
         if clients is not None:
             unanswered_since = None
-            return clients == 0
+            return "X-Resource reported zero clients" if clients == 0 else None
         now = time.monotonic()
         if unanswered_since is None:
             unanswered_since = now
-        return (now - unanswered_since >= CLIENT_QUERY_GRACE and _no_registered_browser(display)
-                and not display_users(display, exclude={os.getpid(), mine["pid"]}))
+        if (now - unanswered_since >= CLIENT_QUERY_GRACE and _no_registered_browser(display)
+                and not display_users(display, exclude={os.getpid(), mine["pid"]})):
+            return f"X-Resource inconclusive for {CLIENT_QUERY_GRACE:g}s, no registry entry or DISPLAY process"
+        return None
 
-    idle_once = False
+    first_idle = None
     lock_path = os.path.join(_state_dir(), ".lock")
     while True:
         record = _read_record(display)
@@ -581,17 +584,25 @@ def keep(display: str, mine: dict | None = None) -> None:
                         _write_record(display, mine)
             except OSError:
                 pass  # Retry unreadable or unwritable metadata without stopping the server.
-            idle_once = False
+            first_idle = None
             unanswered_since = None
-        elif idle_once:
+        elif first_idle:
             with open(lock_path, "a") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
-                if _own(_read_record(display), mine) and idle():
-                    stop_display(display, expected=mine)
-                    return
-            idle_once = False
+                if _own(_read_record(display), mine):
+                    second_idle = idle_reason()
+                    if second_idle:
+                        # The per-display Xvfb log is removed at shutdown.
+                        with contextlib.suppress(OSError):
+                            with open(os.path.join(STATE_DIR, "keeper-stops.log"), "a", encoding="utf-8") as log:
+                                log.write(f"{datetime.now(timezone.utc).isoformat()} keeper={os.getpid()} "
+                                          f"display={display} xvfb={mine['pid']} idle shutdown, no recent claim, "
+                                          f"listener verified. Checks: {first_idle} | {second_idle}\n")
+                        stop_display(display, expected=mine)
+                        return
+            first_idle = None
         else:
-            idle_once = idle()
+            first_idle = idle_reason()
         time.sleep(CHECK_INTERVAL)
 
 

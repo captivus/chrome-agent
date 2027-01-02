@@ -9,6 +9,7 @@ temporary directory, so a run never reuses or removes a real managed display.
 """
 
 import asyncio
+import contextlib
 import json
 import os
 import shutil
@@ -18,6 +19,7 @@ import struct
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -667,6 +669,9 @@ def test_keeper_requires_two_zero_client_counts(display_dir, monkeypatch):
         vd.keep(display, mine)
     assert observed == [0, 1, None, 0, 0]
     assert stopped == [mine]
+    audit = (display_dir / "keeper-stops.log").read_text()
+    assert "display=:151 xvfb=123 idle shutdown, no recent claim, listener verified" in audit
+    assert audit.count("X-Resource reported zero clients") == 2
 
 
 @pytest.mark.parametrize("registered", [False, True])
@@ -703,6 +708,47 @@ def test_keeper_fallback_has_a_grace_period_and_protects_registered_browsers(
         else:
             vd.keep(display, mine)
     assert stopped == ([] if registered else [vd.CLIENT_QUERY_GRACE + vd.CHECK_INTERVAL])
+    audit = display_dir / "keeper-stops.log"
+    if registered:
+        assert not audit.exists()
+    else:
+        assert audit.read_text().count("X-Resource inconclusive for 120s, no registry entry or DISPLAY process") == 2
+
+
+@pytest.mark.skipif(os.environ.get("CHROME_AGENT_CHECK_LOST_HELPERS") != "1",
+                    reason="manual sealed check that deliberately ends the test browser's helpers")
+def test_virtual_browser_survives_after_display_helpers_exit(tmp_path, display_dir):
+    registry = str(tmp_path / "registry.json")
+    browser = _launch(tmp_path, "vd-lost-helpers", display="virtual")
+    try:
+        display = browser.display
+        assert _wait_for_window(display, browser.pid)
+        record = vd._read_record(display)
+        assert record is not None
+        excluded = {record["pid"], record["keeper"]}
+        helpers = vd.display_users(display, exclude=excluded)
+        with contextlib.ExitStack() as stack:
+            descriptors = []
+            names = []
+            for pid in helpers:
+                fd = os.pidfd_open(pid)
+                stack.callback(os.close, fd)
+                descriptors.append(fd)
+                names.append(Path(f"/proc/{pid}/comm").read_text().strip())
+            assert sorted(names) == ["cat", "chrome_crashpad", "chrome_crashpad"], (helpers, names)
+            for fd in descriptors:
+                signal.pidfd_send_signal(fd, signal.SIGTERM)
+
+        deadline = time.monotonic() + 35
+        while time.monotonic() < deadline:
+            assert vd._server_alive(record)
+            assert vd.process_is_ours(browser.pid, browser.pid_start)
+            time.sleep(1)
+        assert not vd.display_users(display, exclude=excluded)
+        assert vd._query_client_count(display) > 0
+        assert _visible_windows(display, browser.pid)
+    finally:
+        stop(instance_name=browser.name, registry_path=registry)
 
 
 # ---- 21 Dec 2026: a screen started without a key let every account of the computer see and operate the browsers on it ----
