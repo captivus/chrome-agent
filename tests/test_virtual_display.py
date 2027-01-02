@@ -9,9 +9,10 @@ temporary directory, so a run never reuses or removes a real managed display.
 """
 
 import asyncio
-import contextlib
+import importlib.util
 import json
 import os
+import select
 import shutil
 import signal
 import socket
@@ -20,6 +21,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -716,40 +718,103 @@ def test_keeper_fallback_has_a_grace_period_and_protects_registered_browsers(
         assert audit.read_text().count("X-Resource inconclusive for 120s, no registry entry or DISPLAY process") == 2
 
 
-@pytest.mark.skipif(os.environ.get("CHROME_AGENT_CHECK_LOST_HELPERS") != "1",
-                    reason="manual sealed check that deliberately ends the test browser's helpers")
-def test_virtual_browser_survives_after_display_helpers_exit(tmp_path, display_dir):
-    registry = str(tmp_path / "registry.json")
-    browser = _launch(tmp_path, "vd-lost-helpers", display="virtual")
-    try:
-        display = browser.display
-        assert _wait_for_window(display, browser.pid)
-        record = vd._read_record(display)
-        assert record is not None
-        excluded = {record["pid"], record["keeper"]}
-        helpers = vd.display_users(display, exclude=excluded)
-        with contextlib.ExitStack() as stack:
-            descriptors = []
-            names = []
-            for pid in helpers:
-                fd = os.pidfd_open(pid)
-                stack.callback(os.close, fd)
-                descriptors.append(fd)
-                names.append(Path(f"/proc/{pid}/comm").read_text().strip())
-            assert sorted(names) == ["cat", "chrome_crashpad", "chrome_crashpad"], (helpers, names)
-            for fd in descriptors:
-                signal.pidfd_send_signal(fd, signal.SIGTERM)
+def _legacy_idle_control(source, display, record, claimed_at, assert_live):
+    """Run the 0.10.4 decision on the live fixture display without its stop action."""
+    spec = importlib.util.spec_from_file_location("chrome_agent.legacy_virtual_display", source)
+    assert spec is not None and spec.loader is not None
+    legacy = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(legacy)
+    legacy.STATE_DIR = vd.STATE_DIR
+    assert legacy._claimed_recently(display)
+    assert legacy.CLAIM_GRACE == vd.CLAIM_GRACE
+    scan = legacy.display_users
+    read_record = legacy._read_record
+    samples = []
+    stops = []
 
-        deadline = time.monotonic() + 35
+    def scan_display(number, exclude):
+        users = scan(number, exclude)
+        samples.append((time.monotonic() - claimed_at, users))
+        return users
+
+    def sleep_between_checks(seconds):
+        assert_live()
+        assert time.monotonic() - claimed_at < legacy.CLAIM_GRACE + 4 * legacy.CHECK_INTERVAL
+        time.sleep(seconds)
+
+    def read_unchanged_record(number):
+        current = read_record(number)
+        assert current == record  # Never enter the old keeper's missing-record signal path.
+        return current
+
+    legacy.display_users = scan_display
+    legacy.time = SimpleNamespace(time=time.time, sleep=sleep_between_checks)
+    legacy._read_record = read_unchanged_record
+    legacy.stop_display = stops.append
+    legacy.keep(display, record)
+    assert stops == [display]
+    assert [users for _, users in samples] == [[], []]
+    print(f"0.10.4 requested shutdown of {display} after two empty environment scans: {samples}")
+
+
+@pytest.mark.skipif(os.environ.get("CHROME_AGENT_CHECK_ENVLESS_X_CLIENT") != "1",
+                    reason="manual sealed check covering the full display claim grace")
+def test_keeper_retains_x_client_without_display_environment(display_dir):
+    display = vd.acquire_display()
+    claimed_at = time.monotonic()
+    record = vd._read_record(display)
+    assert record is not None
+    audit = display_dir / "keeper-stops.log"
+    env = {key: value for key, value in os.environ.items() if key != "DISPLAY"}
+    script = """
+import sys
+from Xlib.display import Display
+
+connection = Display(sys.argv[1])
+connection.sync()
+print("connected", flush=True)
+sys.stdin.read()
+connection.close()
+"""
+    with subprocess.Popen([sys.executable, "-c", script, display], env=env, text=True,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as client:
+        assert select.select([client.stdout], [], [], 10)[0], "X client did not connect"
+        assert client.stdout.readline().strip() == "connected"
+        assert not any(value.startswith(b"DISPLAY=") for value in
+                       Path(f"/proc/{client.pid}/environ").read_bytes().split(b"\0"))
+
+        def assert_live():
+            assert client.poll() is None
+            assert vd._read_record(display) == record
+            assert vd._serves_display(display, record["pid"])
+            assert vd._query_client_count(display) > 0
+            assert not vd.display_users(display)
+            assert not audit.exists() or not audit.read_text()
+
+        assert_live()
+        if source := os.environ.get("CHROME_AGENT_0_10_4_DISPLAY_SOURCE"):
+            _legacy_idle_control(source, display, record, claimed_at, assert_live)
+
+        deadline = claimed_at + vd.CLAIM_GRACE + 35
         while time.monotonic() < deadline:
-            assert vd._server_alive(record)
-            assert vd.process_is_ours(browser.pid, browser.pid_start)
+            assert_live()
             time.sleep(1)
-        assert not vd.display_users(display, exclude=excluded)
-        assert vd._query_client_count(display) > 0
-        assert _visible_windows(display, browser.pid)
-    finally:
-        stop(instance_name=browser.name, registry_path=registry)
+        assert_live()
+        assert not vd._claimed_recently(display)
+        print(f"New keeper retained Xvfb {record['pid']} and client {client.pid} on {display} "
+              "for 35 seconds past claim grace with no shutdown audit")
+        client.stdin.close()
+        assert client.wait(timeout=5) == 0
+
+    deadline = time.monotonic() + 12
+    while vd._server_alive(record) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    assert not vd._server_alive(record)
+    assert not display_running(display)
+    line, = audit.read_text().splitlines()
+    assert f"display={display} xvfb={record['pid']} idle shutdown" in line
+    assert line.count("X-Resource reported zero clients") == 2
+    print(line)
 
 
 # ---- 21 Dec 2026: a screen started without a key let every account of the computer see and operate the browsers on it ----
