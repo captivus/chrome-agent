@@ -39,6 +39,7 @@ import secrets
 import shutil
 import signal
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -214,13 +215,17 @@ def _spawn_keeper(display: str, start: bool = False) -> subprocess.Popen:
 
 
 def _number_free(n: int) -> bool:
-    """Nothing answers on :n. A socket or lock file left by a server that was
-    killed (one in a sandbox dies with it) does not count: Xvfb clears stale
-    ones itself, and refuses a lock a live server holds -- ``_start`` then
-    moves on to the next number."""
+    """An X server may still listen on its abstract socket after unlinking its pathname."""
     from .desktop import display_running
 
-    return not display_running(f":{n}")
+    if display_running(f":{n}"):
+        return False
+    path = f"/tmp/.X11-unix/X{n}"
+    try:
+        with open("/proc/net/unix") as sockets:
+            return not any(line.rstrip().endswith((f" {path}", f" @{path}")) for line in sockets)
+    except OSError:
+        return False
 
 
 def _start(n: int) -> dict | None:
@@ -276,7 +281,7 @@ def acquire_display() -> str:
                 _spawn_keeper(display)
             return display
         for n in range(FIRST_DISPLAY, LAST_DISPLAY + 1):
-            if not _number_free(n):
+            if not _number_free(n) or _keeper_pids(f":{n}"):
                 continue
             record = _start(n)
             if record is None:
@@ -435,19 +440,34 @@ def start_and_keep(display: str) -> None:
     record_path = _record_path(display)
     key_path = os.path.join(STATE_DIR, f"{number}.key")
     log_path = os.path.join(STATE_DIR, f"{number}.log")
-    paths = (key_path, log_path, _claim_path(display), record_path)
-    if any(os.path.lexists(path) for path in paths):
+    claim_path = _claim_path(display)
+    if any(os.path.lexists(path) for path in (key_path, claim_path, record_path)):
+        return
+    if not _number_free(int(number)) or set(_keeper_pids(display)) - {os.getpid()}:
         return
 
     staging = tempfile.mkdtemp(prefix=".xvfb-", dir=_state_dir())
+    paths = (key_path, log_path, claim_path, record_path)
     staged = tuple(os.path.join(staging, os.path.basename(path)) for path in paths)
     key, log, initial_claim, record = staged
+    old_log = os.path.lexists(log_path)
+    publication = [(source, target) for source, target in zip(staged, paths) if not old_log or target != log_path]
     process = None
     published = []
     try:
         write_key(key, display)
         argv = [shutil.which("Xvfb") or "Xvfb", *_options(display, SCREEN, key)]
-        with open(log, "w") as out:
+        if old_log:
+            try:
+                fd = os.open(log_path, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK)
+            except OSError:
+                return
+            output = os.fdopen(fd, "wb")
+        else:
+            output = open(log, "wb")
+        with output as out:
+            if not stat.S_ISREG(os.fstat(out.fileno()).st_mode):
+                return
             process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=out)
         mine = {"display": display, "pid": process.pid, "start": process_start_time(pid=process.pid),
                 "argv": argv, "started": time.time(), "keeper": os.getpid(), "ready": True,
@@ -467,13 +487,13 @@ def start_and_keep(display: str) -> None:
             pass
         with open(record, "w") as out:
             json.dump(mine, out)
-        for source, target in zip(staged, paths):
+        for source, target in publication:
             os.link(source, target)  # Publish the record last, and never replace a competing file.
             published.append((source, target))
     except FileExistsError:
         return
     finally:
-        if len(published) != len(paths):
+        if len(published) != len(publication):
             if process is not None:
                 if process.poll() is None:
                     process.kill()

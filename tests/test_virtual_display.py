@@ -227,6 +227,55 @@ def test_cleanup_only_removes_numbered_leftovers_for_a_free_display(display_dir,
         assert (display_dir / f"152.{kind}").exists()
 
 
+def test_virtual_launch_can_start_when_all_numbers_have_old_logs(tmp_path, display_dir):
+    display_dir.mkdir()
+    first = vd.FIRST_DISPLAY
+    for number in range(first, vd.LAST_DISPLAY + 1):
+        (display_dir / f"{number}.log").write_text("old log\n")
+    browser = _launch(tmp_path, "old-display-logs", display="virtual")
+    try:
+        assert browser.display == f":{first}"
+        assert _wait_for_window(browser.display, browser.pid)
+        assert (display_dir / f"{first}.log").read_text().startswith("old log\n")
+        for number in range(first + 1, vd.LAST_DISPLAY + 1):
+            assert (display_dir / f"{number}.log").read_text() == "old log\n"
+    finally:
+        stop(instance_name=browser.name, registry_path=str(tmp_path / "registry.json"))
+
+
+def test_display_with_only_an_abstract_listener_is_not_started(display_dir, monkeypatch):
+    display_dir.mkdir()
+    number = vd.FIRST_DISPLAY
+    log = display_dir / f"{number}.log"
+    log.write_text("live display log")
+    path = f"/tmp/.X11-unix/X{number}"
+    assert not os.path.lexists(path)
+    monkeypatch.setattr(vd.subprocess, "Popen", lambda *args, **kwargs: pytest.fail("must not spawn Xvfb"))
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(f"\0{path}")
+        listener.listen()
+        assert not vd._number_free(number)
+        vd.start_and_keep(f":{number}")
+        assert log.read_text() == "live display log"
+
+
+def test_virtual_launch_leaves_stale_record_and_its_files_alone(tmp_path, display_dir):
+    display_dir.mkdir()
+    first = vd.FIRST_DISPLAY
+    record = {"display": f":{first}", "pid": 2**30, "start": "1"}
+    vd._write_record(f":{first}", record)
+    for suffix in ("claim", "key", "log"):
+        (display_dir / f"{first}.{suffix}").write_text("old metadata")
+    browser = _launch(tmp_path, "old-display-record", display="virtual")
+    try:
+        assert browser.display == f":{first + 1}"
+        assert vd._read_record(f":{first}") == record
+        for suffix in ("claim", "key", "log"):
+            assert (display_dir / f"{first}.{suffix}").read_text() == "old metadata"
+    finally:
+        stop(instance_name=browser.name, registry_path=str(tmp_path / "registry.json"))
+
+
 def test_headless_and_other_display_entries_do_not_block_idle_fallback(tmp_path, monkeypatch):
     from chrome_agent import registry
 
