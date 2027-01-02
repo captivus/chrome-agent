@@ -684,6 +684,7 @@ def test_keeper_waits_until_it_has_entered_its_own_systemd_scope(monkeypatch):
 @pytest.mark.parametrize(("command", "reason"), [
     (None, "busctl is unavailable"),
     ("exit 1", "systemd scope request failed"),
+    ("printf 'request refused: \\377\\n' >&2; exit 1", "systemd scope request failed"),
     ("exec /bin/sleep 10", "systemd scope request timed out"),
 ])
 def test_scope_keeper_falls_back_when_scope_command_fails(tmp_path, monkeypatch, command, reason):
@@ -695,6 +696,14 @@ def test_scope_keeper_falls_back_when_scope_command_fails(tmp_path, monkeypatch,
     monkeypatch.setattr(vd, "_keeper_scope_skip_reason", lambda: None)
     monkeypatch.setattr(vd, "SCOPE_TIMEOUT", 0.1)
     assert vd._scope_keeper(":152") == reason
+
+
+def test_keeper_scope_falls_back_after_unexpected_preflight_exception(monkeypatch):
+    def broken_preflight():
+        raise RuntimeError("unexpected preflight error")
+
+    monkeypatch.setattr(vd, "_keeper_scope_skip_reason", broken_preflight)
+    assert vd._scope_keeper(":152") == "unexpected systemd scope setup error (RuntimeError)"
 
 
 @pytest.mark.parametrize(("same_namespace", "unit", "has_bus", "reason"), [

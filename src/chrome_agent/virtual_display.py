@@ -460,14 +460,14 @@ def _keeper_scope_skip_reason() -> str | None:
 
 def _scope_keeper(display: str) -> str | None:
     """Try once to move this keeper, and return a concise reason on fallback."""
-    reason = _keeper_scope_skip_reason()
-    if reason:
-        return reason
-    runtime = Path("/run/user") / str(os.getuid())
-    pid = os.getpid()
-    unit = f"chrome-agent-display-{_number(display)}-{pid}.scope"
-    deadline = time.monotonic() + SCOPE_TIMEOUT
     try:
+        reason = _keeper_scope_skip_reason()
+        if reason:
+            return reason
+        runtime = Path("/run/user") / str(os.getuid())
+        pid = os.getpid()
+        unit = f"chrome-agent-display-{_number(display)}-{pid}.scope"
+        deadline = time.monotonic() + SCOPE_TIMEOUT
         subprocess.run([
             "busctl", f"--address=unix:path={runtime / 'bus'}", f"--timeout={SCOPE_TIMEOUT}s", "call",
             "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
@@ -475,7 +475,7 @@ def _scope_keeper(display: str) -> str | None:
             unit, "fail", "3", "PIDs", "au", "1", str(pid),
             "Description", "s", f"chrome-agent keeper for {display}",
             "CollectMode", "s", "inactive-or-failed", "0",
-        ], capture_output=True, text=True, check=True, timeout=SCOPE_TIMEOUT)
+        ], capture_output=True, check=True, timeout=SCOPE_TIMEOUT)
         # Starting the transient unit returns a job, so wait for placement.
         while time.monotonic() < deadline:
             if any(line.endswith(f"/{unit}") for line in Path("/proc/self/cgroup").read_text().splitlines()):
@@ -489,6 +489,8 @@ def _scope_keeper(display: str) -> str | None:
         return "systemd scope request failed"
     except OSError:
         return "could not verify systemd scope membership"
+    except Exception as exc:
+        return f"unexpected systemd scope setup error ({type(exc).__name__})"
     return "systemd scope membership was not verified within the deadline"
 
 
@@ -528,8 +530,8 @@ def start_and_keep(display: str) -> None:
             if not stat.S_ISREG(os.fstat(out.fileno()).st_mode):
                 return
             if scope_fallback:
-                out.write(f"chrome-agent: keeper scope skipped: {scope_fallback}\n".encode())
-                out.flush()
+                with contextlib.suppress(OSError):
+                    os.write(out.fileno(), f"chrome-agent: keeper scope skipped: {scope_fallback}\n".encode())
             process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=out)
         mine = {"display": display, "pid": process.pid, "start": process_start_time(pid=process.pid),
                 "argv": argv, "started": time.time(), "keeper": os.getpid(), "ready": True,
