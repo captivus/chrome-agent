@@ -136,6 +136,7 @@ def test_ghost_entry_reads_dead(tmp_path, foreign_pid):
     assert enumerate_instances(registry_path=reg_path)[0].alive is False
 
 
+@pytest.mark.usefixtures("initial_pid_namespace_registry")
 def test_cleanup_reaps_ghost_entry_and_session_dir(tmp_path, foreign_pid):
     reg_path = str(tmp_path / "registry.json")
     session_dir = tmp_path / "ghost-session"
@@ -151,6 +152,7 @@ def test_cleanup_reaps_ghost_entry_and_session_dir(tmp_path, foreign_pid):
         lookup("ghost-01", registry_path=reg_path)
 
 
+@pytest.mark.usefixtures("initial_pid_namespace_registry")
 def test_stop_ghost_cleans_up_without_signalling_foreign_pid(tmp_path, foreign_pid):
     """stop() must never fire a signal at a PID that is not our browser.
 
@@ -249,6 +251,7 @@ def test_port_claimed_by_other_browser_means_dead(tmp_path, foreign_pid, port_wi
 
 
 @pytest.mark.skipif(not os.path.isdir("/proc"), reason="requires /proc for attribution")
+@pytest.mark.usefixtures("initial_pid_namespace_registry")
 def test_stop_never_closes_another_browsers_port(tmp_path, foreign_pid, port_with_decoy_owner):
     """stop() on a collision ghost cleans the entry without touching the port.
 
@@ -364,6 +367,7 @@ def test_sweep_keeps_registered_dir_even_with_dead_lock_pid(tmp_path, session_ro
     assert live_dir.exists()
 
 
+@pytest.mark.usefixtures("initial_pid_namespace_registry")
 def test_sweep_removes_untracked_dir_with_foreign_lock_pid(tmp_path, session_root, foreign_pid):
     """An untracked dir whose lock PID is not ours is a ghost leftover.
 
@@ -391,6 +395,7 @@ def test_sweep_keeps_untracked_dir_with_our_live_lock_pid(tmp_path, session_root
     assert ours_dir.exists()
 
 
+@pytest.mark.usefixtures("initial_pid_namespace_registry")
 def test_sweep_honors_default_registry_from_isolated_invocation(tmp_path, session_root, monkeypatch):
     """An isolated-registry sweep must not delete default-registry instances' dirs.
 
@@ -618,6 +623,7 @@ needs_proc = pytest.mark.skipif(not os.path.isdir("/proc"), reason="requires /pr
 
 
 @needs_proc
+@pytest.mark.usefixtures("initial_pid_namespace_registry")
 def test_a_browser_started_through_a_wrapper_keeps_its_profile_until_it_is_gone(tmp_path, stand_in, quick):
     port, mine, reg_path = _free_port(), tmp_path / "mine", str(tmp_path / "registry.json")
     browser = stand_in(port, mine, "yes")
@@ -712,6 +718,7 @@ def test_a_browser_that_never_answers_does_not_hold_up_stop(tmp_path, stand_in, 
 
 
 @needs_proc
+@pytest.mark.usefixtures("initial_pid_namespace_registry")
 def test_a_profile_in_use_is_kept_when_another_browser_took_the_port(tmp_path, stand_in, quick):
     port, mine, reg_path = _free_port(), tmp_path / "mine", str(tmp_path / "registry.json")
     other = stand_in(port, tmp_path / "other", "yes")
@@ -727,6 +734,7 @@ def test_a_profile_in_use_is_kept_when_another_browser_took_the_port(tmp_path, s
 
 
 @needs_proc
+@pytest.mark.usefixtures("initial_pid_namespace_registry")
 def test_sweep_keeps_an_unlisted_profile_without_a_lock_while_a_browser_runs_on_it(tmp_path, session_root, stand_in):
     from chrome_agent.launcher import cleanup_sessions
 
@@ -740,6 +748,7 @@ def test_sweep_keeps_an_unlisted_profile_without_a_lock_while_a_browser_runs_on_
     assert not profile.exists()
 
 
+@pytest.mark.usefixtures("initial_pid_namespace_registry")
 def test_an_old_entry_without_a_profile_can_be_forgotten(tmp_path):
     reg_path = str(tmp_path / "registry.json")
     with open(reg_path, "w") as f:

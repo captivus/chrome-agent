@@ -120,8 +120,15 @@ def test_no_owner_from_a_plain_terminal(tmp_path):
     assert json.loads(out.read_text()) == [None, False]
 
 
+@pytest.fixture
+def initial_pid_namespace_owner_view(monkeypatch):
+    """Retain the real nested sandbox, but judge its exit as the host would."""
+    monkeypatch.setattr(owner_mod, "_in_child_namespace", lambda: False)
+
+
 @linux_only
 @pytest.mark.skipif(shutil.which("bwrap") is None, reason="needs bubblewrap")
+@pytest.mark.usefixtures("initial_pid_namespace_owner_view")
 def test_owner_inside_a_pid_namespaced_sandbox(tmp_path):
     """Inside a sandbox with its own PID namespace (as Codex runs commands)
     no agent CLI is visible; the sandbox itself is recorded as the owner, and

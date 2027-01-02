@@ -6,6 +6,7 @@ tests. Uses the subprocess-based launcher (no Playwright dependency).
 
 import asyncio
 import os
+import re
 import shutil
 import signal
 import sys
@@ -31,7 +32,10 @@ if sys.platform.startswith("linux"):
         folder.mkdir(mode=0o700, exist_ok=True)
     os.environ.update(HOME=str(home), TMPDIR=str(temp), TEMP=str(temp), TMP=str(temp))
     tempfile.tempdir = str(temp)
-    for key in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "PULSE_SERVER", "DBUS_SESSION_BUS_ADDRESS"):
+    # A local display number is interpreted only through the sealed X sockets.
+    if not re.fullmatch(r":[0-9]+(?:\.[0-9]+)?", os.environ.get("DISPLAY", "")):
+        os.environ.pop("DISPLAY", None)
+    for key in ("WAYLAND_DISPLAY", "XAUTHORITY", "PULSE_SERVER", "DBUS_SESSION_BUS_ADDRESS"):
         os.environ.pop(key, None)
 
 
@@ -52,6 +56,18 @@ def cli_env(tmp_path):
 # subprocesses and display keepers inherit the same isolated environment.
 from chrome_agent import registry
 from chrome_agent.launcher import launch_browser
+
+
+@pytest.fixture
+def initial_pid_namespace_registry(tmp_path, monkeypatch):
+    """Exercise host-only registry and profile decisions on the test's own state."""
+    from chrome_agent import launcher
+
+    path = str(tmp_path / "registry.json")
+    monkeypatch.setattr(registry, "REGISTRY_PATH", path)
+    monkeypatch.setattr(launcher, "REGISTRY_PATH", path)
+    monkeypatch.setattr(registry, "_can_prune_shared_state", lambda: True)
+
 
 FIXTURE_PATH = Path(__file__).parent / "fixture.html"
 CDP_PORT = 9333  # Use a non-default port to avoid conflicts

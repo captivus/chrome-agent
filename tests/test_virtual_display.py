@@ -181,14 +181,15 @@ def test_cleanup_and_keeper_adoption_refuse_an_incomplete_process_view(display_d
     record = {"display": display, "pid": 123, "start": "456"}
     vd._write_record(display, record)
     vd.claim(display)
-    monkeypatch.setattr(vd, "_can_prune_shared_state", lambda: False)
-    monkeypatch.setattr(vd, "_server_alive", lambda _: pytest.fail("shared Xvfb must not be judged"))
-    monkeypatch.setattr(vd, "_forget", lambda _: pytest.fail("shared record must not be removed"))
+    with monkeypatch.context() as m:
+        m.setattr(vd, "_can_prune_shared_state", lambda: False)
+        m.setattr(vd, "_server_alive", lambda _: pytest.fail("shared Xvfb must not be judged"))
+        m.setattr(vd, "_forget", lambda _: pytest.fail("shared record must not be removed"))
 
-    assert vd.rearm_keepers() == []
-    vd.keep(display)
-    assert vd._read_record(display) == record
-    assert os.path.exists(vd._claim_path(display))
+        assert vd.rearm_keepers() == []
+        vd.keep(display)
+        assert vd._read_record(display) == record
+        assert os.path.exists(vd._claim_path(display))
 
 
 def test_host_cleanup_rearms_a_live_display_without_a_keeper(display_dir, monkeypatch):
@@ -945,6 +946,7 @@ def test_a_browser_in_a_container_with_the_same_port_is_not_taken_for_ours(tmp_p
             process.wait()
 
 
+@pytest.mark.usefixtures("initial_pid_namespace_registry")
 def test_nothing_that_runs_in_a_container_is_counted_watched_or_ended_as_ours(tmp_path, monkeypatch):
     """Real processes of this account on a network of their own: a browser on the profile of an entry of ours whose port another
     browser here now holds, its supervisor and an observer. Only the browser here counts."""

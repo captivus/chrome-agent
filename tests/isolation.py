@@ -73,7 +73,8 @@ def linux_seal_root() -> Path:
         _refuse_seal("kernel metadata and caller marker readable",
                      (type(exc).__name__, getattr(exc, "errno", None)), "readable mount IDs and caller marker")
 
-    return Path("/tmp/chrome-agent-test-state")
+    # Keep pytest's nested Unix socket paths within the kernel's length limit.
+    return Path("/tmp/ca-test")
 
 
 STATE_LEAVES = {
