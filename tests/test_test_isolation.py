@@ -43,6 +43,32 @@ def test_parent_markers_do_not_establish_isolation(monkeypatch):
         isolation.linux_seal_root()
 
 
+@pytest.mark.parametrize("caller", [
+    ["pid:[4026531836]", "net:[4026531840]", "mnt:[4026531841]"],
+    ["pid:[4026532890]", "net:[4026532891]", "mnt:[4026532892]"],
+])
+def test_seal_distinguishes_the_test_run_from_either_caller(caller):
+    current = ["pid:[4026533000]", "net:[4026533001]", "mnt:[4026533002]"]
+    isolation._check_namespaces(caller, current)
+    current[1] = caller[1]
+    with pytest.raises(pytest.exit.Exception, match="net namespace"):
+        isolation._check_namespaces(caller, current)
+
+
+def test_shadowed_mounts_are_not_children_of_the_active_test_tmp():
+    mounts = {
+        10: (1, "/", "tmpfs", ["rw"]),
+        11: (10, "/", "tmpfs", ["rw"]),
+        12: (10, "/", "tmpfs", ["rw"]),
+        20: (1, "/", "tmpfs", ["rw"]),
+        21: (1, "/origin", "ext4", ["ro"]),
+    }
+    isolation._check_mounts(mounts, 20, 21, 20, 8, 8, 9)
+    mounts[11] = (20, "/", "tmpfs", ["rw"])
+    with pytest.raises(pytest.exit.Exception, match="active /tmp"):
+        isolation._check_mounts(mounts, 20, 21, 20, 8, 8, 9)
+
+
 def test_cli_fixture_sets_private_roots_without_rewriting_the_caller(cli_env):
     before = os.environ.copy()
     assert all(cli_env[key] != before.get(key) for key in isolation.STATE_LEAVES)

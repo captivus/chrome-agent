@@ -15,7 +15,13 @@ if [ "$(uname -s)" != Linux ] || ! command -v bwrap >/dev/null || [ ! -x "$pytho
 fi
 
 origin=$(mktemp -d /tmp/chrome-agent-test-origin.XXXXXXXX)
-trap 'rmdir -- "$origin"' EXIT
+trap 'rm -f -- "$origin/caller"; rmdir -- "$origin"' EXIT
+{
+    readlink /proc/self/ns/pid
+    readlink /proc/self/ns/net
+    readlink /proc/self/ns/mnt
+    stat -c '%d' /tmp
+} > "$origin/caller"
 bwrap --unshare-all --die-with-parent --new-session --ro-bind / / \
     --dev /dev --tmpfs /dev/shm --proc /proc --tmpfs /run --tmpfs /tmp \
     --ro-bind "$origin" /run/chrome-agent-test-origin \

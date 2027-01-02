@@ -7,36 +7,71 @@ from pathlib import Path
 import pytest
 
 
-def linux_seal_root() -> Path:
-    # Check kernel identities, not environment assertions about the parent.
-    import fcntl
+def _refuse_seal(condition: str, observed, expected) -> None:
+    pytest.exit(
+        f"Run Linux tests with tests/isolated.sh. Seal failed: {condition}; "
+        f"observed={observed!r}, expected={expected!r}.",
+        returncode=4,
+    )
 
+
+def _mount_id(path: str) -> int:
+    """Read the mount actually reached by lookup, even with older mounts underneath it."""
+    fd = os.open(path, os.O_PATH | os.O_DIRECTORY)
+    try:
+        info = Path(f"/proc/self/fdinfo/{fd}").read_text().splitlines()
+        return int(next(line.split()[1] for line in info if line.startswith("mnt_id:")))
+    finally:
+        os.close(fd)
+
+
+def _check_namespaces(caller: list[str], current: list[str]) -> None:
+    for kind, before, after in zip(("pid", "net", "mnt"), caller, current, strict=True):
+        if after == before:
+            _refuse_seal(f"{kind} namespace", after, f"different from caller {before}")
+
+
+def _check_mounts(mounts, tmp_id, origin_id, x_id, caller_tmp, marker_device, tmp_device) -> None:
+    tmp_mount = mounts.get(tmp_id)
+    if not tmp_mount or tmp_mount[1:3] != ("/", "tmpfs"):
+        _refuse_seal("/tmp mount id, root and type",
+                     (tmp_id, tmp_mount[1:3] if tmp_mount else None), ("any id", "/", "tmpfs"))
+    marker_mount = mounts.get(origin_id)
+    if not marker_mount or "ro" not in marker_mount[3]:
+        _refuse_seal("origin marker mount", (origin_id, bool(marker_mount and "ro" in marker_mount[3])),
+                     "read-only mount")
+    if marker_device != caller_tmp or tmp_device == marker_device:
+        _refuse_seal("/tmp and origin devices", (tmp_device, marker_device),
+                     f"test device different from caller device {caller_tmp}, marker on caller device")
+    if x_id != tmp_id:
+        _refuse_seal("X socket directory mount", x_id, tmp_id)
+    children = sorted(mount_id for mount_id, entry in mounts.items() if entry[0] == tmp_id)
+    if children:
+        _refuse_seal(f"mounts under the active /tmp mount {tmp_id}", children, [])
+
+
+def linux_seal_root() -> Path:
     origin = "/run/chrome-agent-test-origin"
     try:
         mounts = {}
         for line in Path("/proc/self/mountinfo").read_text().splitlines():
             fields, info = line.split(" - ", 1)
             columns = fields.split()
-            mounts[columns[4]] = (columns[3], info.split()[0], columns[5].split(","))
-        mount_root, fs, _ = mounts["/tmp"]
-        private_tmp = (
-            mount_root == "/" and fs == "tmpfs" and "ro" in mounts[origin][2]
-            and os.stat(origin).st_dev != os.stat("/tmp").st_dev
-            and not any(target.startswith("/tmp/") for target in mounts)
-        )
-        initial_pid = "pid:[4026531836]"
-        private_pid = os.readlink("/proc/self/ns/pid") != initial_pid
-        with open("/proc/self/ns/net", "rb") as net:
-            # NS_GET_USERNS returns the user namespace that owns this net namespace.
-            owner = fcntl.ioctl(net, 0xB701)
-            try:
-                private_net = os.fstat(owner).st_ino != 0xEFFFFFFD
-            finally:
-                os.close(owner)
-    except (OSError, KeyError, ValueError, IndexError):
-        private_tmp = private_pid = private_net = False
-    if not (private_tmp and private_pid and private_net):
-        pytest.exit("Run Linux tests with tests/isolated.sh, which isolates /tmp, PIDs and sockets.", returncode=4)
+            mounts[int(columns[0])] = (int(columns[1]), columns[3], info.split()[0], columns[5].split(","))
+
+        origin_mount = _mount_id(origin)
+        if "ro" not in mounts[origin_mount][3]:
+            _refuse_seal("origin marker mount", origin_mount, "read-only mount")
+        marker = Path(origin, "caller").read_text().splitlines()
+        if len(marker) != 4:
+            _refuse_seal("origin marker fields", len(marker), 4)
+        current = [os.readlink(f"/proc/self/ns/{kind}") for kind in ("pid", "net", "mnt")]
+        _check_namespaces(marker[:3], current)
+        _check_mounts(mounts, _mount_id("/tmp"), origin_mount, _mount_id("/tmp/.X11-unix"),
+                      int(marker[3]), os.stat(origin).st_dev, os.stat("/tmp").st_dev)
+    except (OSError, KeyError, ValueError, IndexError, StopIteration) as exc:
+        _refuse_seal("kernel metadata and caller marker readable",
+                     (type(exc).__name__, getattr(exc, "errno", None)), "readable mount IDs and caller marker")
 
     return Path("/tmp/chrome-agent-test-state")
 
